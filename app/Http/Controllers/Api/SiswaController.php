@@ -566,7 +566,43 @@ class SiswaController extends Controller
             $jawaban = collect(); // Kosongkan riwayat yang dikirim ke frontend
         }
 
-        return response()->json([
+        // Aturan Pintar CBT: perpanjang otomatis expires_at token aktif siswa
+        // agar token tidak pernah habis di tengah pengerjaan ujian CBT.
+        $extendedCookie = null;
+        $currentToken = $request->user()?->currentAccessToken();
+        if ($currentToken instanceof \Laravel\Sanctum\PersonalAccessToken) {
+            $durasiMenit = max(1, (int) ($sesi->durasi_menit ?? 60));
+            $targetExpiry = now()->addMinutes($durasiMenit + 30);
+
+            if ($sesi->waktu_selesai) {
+                $bySessionEnd = \Carbon\Carbon::parse($sesi->waktu_selesai)->addMinutes(15);
+                $maxReasonableExpiry = now()->addHours(12);
+                if ($bySessionEnd->gt($maxReasonableExpiry)) {
+                    $bySessionEnd = $maxReasonableExpiry;
+                }
+                if ($bySessionEnd->gt($targetExpiry)) {
+                    $targetExpiry = $bySessionEnd;
+                }
+            }
+
+            if (! $currentToken->expires_at || $targetExpiry->gt($currentToken->expires_at)) {
+                $currentToken->forceFill(['expires_at' => $targetExpiry])->save();
+
+                $cookieName = (string) config('sanctum.cookie_name', 'sia_auth_token');
+                $existingCookieVal = $request->cookie($cookieName);
+                if (is_string($existingCookieVal) && $existingCookieVal !== '') {
+                    $ttlMinutes = max(1, (int) ceil(now()->diffInSeconds($targetExpiry, false) / 60));
+                    $extendedCookie = AuthController::makeAuthCookie(
+                        $existingCookieVal,
+                        $ttlMinutes,
+                        $request,
+                        alreadyEncrypted: true
+                    );
+                }
+            }
+        }
+
+        $response = response()->json([
             'sesi' => [
                 'id_sesi' => $sesi->id_sesi,
                 'tipe_soal' => $sesi->tipe_soal,
@@ -587,6 +623,8 @@ class SiswaController extends Controller
                 ];
             }),
         ]);
+
+        return $extendedCookie ? $response->withCookie($extendedCookie) : $response;
     }
 
     public function cbtSubmit(Request $request, int $id_sesi): JsonResponse

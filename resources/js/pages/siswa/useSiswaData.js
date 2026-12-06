@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
 import { apiFetch } from '../../lib/api';
+import { hasActiveSession } from '../../lib/session';
 
 export function useSiswaData(session, options = {}) {
     const { includeActiveSessions = false } = options;
@@ -42,7 +43,7 @@ export function useSiswaData(session, options = {}) {
             }
         };
 
-        if (session?.token) {
+        if (hasActiveSession(session)) {
             load();
         }
 

@@ -1,6 +1,7 @@
 import React, { useState, useEffect, useCallback } from 'react';
 import DashboardLayout from '../components/layout/DashboardLayout';
 import { apiFetch } from '../lib/api';
+import { hasActiveSession } from '../lib/session';
 import { guruNavigation } from './guru/guruNavigation';
 import { formatDateTimeLabel } from '../lib/date';
 import FilterSelect from '../components/ui/FilterSelect';
@@ -29,7 +30,7 @@ export default function GuruArsipDiagnostikPage({ session, onLogout }) {
                 console.error("Gagal memuat filter kelas", err);
             }
         };
-        if (session?.token) loadWorkspace();
+        if (hasActiveSession(session)) loadWorkspace();
         return () => { mounted = false; };
     }, [session]);
 

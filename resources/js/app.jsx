@@ -29,39 +29,18 @@ import GuruLaporanDiagnostikPage from './pages/GuruLaporanDiagnostikPage';
 import GuruArsipDiagnostikPage from './pages/GuruArsipDiagnostikPage';
 
 import GuruAnalitikPage from './pages/GuruAnalitikPage';
-
-const STORAGE_KEY = 'sia-session';
-
-function loadSession() {
-    try {
-        return JSON.parse(localStorage.getItem(STORAGE_KEY) || 'null');
-    } catch {
-        return null;
-    }
-}
-
-function saveSession(session) {
-    localStorage.setItem(STORAGE_KEY, JSON.stringify(session));
-}
-
-function clearSession() {
-    localStorage.removeItem(STORAGE_KEY);
-}
+import { getSession, setSession as persistSession, clearSession, hasActiveSession } from './lib/session';
 
 function apiBase(path) {
     return `${window.location.origin}${path}`;
 }
 
 function App() {
-    const [session, setSession] = useState(() => loadSession());
+    const [session, setSession] = useState(() => getSession());
     const pathname = window.location.pathname;
+    const isAuthenticated = hasActiveSession(session);
 
     useEffect(() => {
-        if (pathname === '/login' && session?.role) {
-            window.location.replace(`/${session.role}/dashboard`);
-            return;
-        }
-
         const protectedRoutes = [
             '/admin/dashboard',
             '/admin/pengguna',
@@ -72,6 +51,7 @@ function App() {
             '/admin/penugasan-pembelajaran',
             '/admin/pemetaan-akademik',
             '/admin/bank-soal',
+            '/admin/backup',
             '/guru/dashboard',
             '/guru/jadwal-cbt',
             '/guru/bank-soal',
@@ -88,74 +68,139 @@ function App() {
             '/siswa/riwayat-cbt',
         ];
 
-        if (protectedRoutes.includes(pathname) && !session?.token) {
+        const isProtectedPath =
+            protectedRoutes.includes(pathname) ||
+            pathname.startsWith('/siswa/cbt/') ||
+            pathname.startsWith('/guru/laporan-diagnostik/');
+
+        if (isProtectedPath && !isAuthenticated) {
             window.location.replace('/login');
             return;
         }
 
         if (session?.role && pathname.startsWith('/admin/') && session.role !== 'admin') {
             window.location.replace(`/${session.role}/dashboard`);
+            return;
         }
 
         if (session?.role && pathname.startsWith('/guru/') && session.role !== 'guru') {
             window.location.replace(`/${session.role}/dashboard`);
+            return;
         }
 
         if (session?.role && pathname.startsWith('/siswa/') && session.role !== 'siswa') {
             window.location.replace(`/${session.role}/dashboard`);
-        }
-
-        // Specific check for CBT path because it has an ID
-        if (pathname.startsWith('/siswa/cbt/') && !session?.token) {
-            window.location.replace('/login');
             return;
         }
+    }, [pathname, session, isAuthenticated]);
 
-        if (pathname.startsWith('/guru/laporan-diagnostik/') && !session?.token) {
-            window.location.replace('/login');
-            return;
-        }
-    }, [pathname, session]);
+    // Verifikasi validitas sesi HttpOnly cookie dengan server saat halaman dimuat
+    useEffect(() => {
+        if (!isAuthenticated) return;
+
+        let cancelled = false;
+
+        (async () => {
+            try {
+                const response = await fetch(apiBase('/api/auth/me'), {
+                    method: 'GET',
+                    credentials: 'same-origin',
+                    headers: {
+                        Accept: 'application/json',
+                        'X-Requested-With': 'XMLHttpRequest',
+                    },
+                });
+
+                if (cancelled) return;
+
+                if (response.status === 401 || response.status === 403) {
+                    const errBody = await response.json().catch(() => ({}));
+                    clearSession();
+                    setSession(null);
+
+                    if (pathname !== '/login') {
+                        localStorage.setItem(
+                            'sia-session-message',
+                            response.status === 403
+                                ? (errBody?.message || 'Akun Anda tidak aktif. Silakan hubungi admin.')
+                                : 'Sesi login Anda telah berakhir atau akun sedang digunakan di perangkat lain. Silakan login kembali.'
+                        );
+                        window.location.replace('/login');
+                    }
+                    return;
+                }
+
+                if (response.ok) {
+                    const payload = await response.json().catch(() => null);
+                    if (payload?.data && !cancelled) {
+                        const refreshed = {
+                            authenticated: true,
+                            role: payload.data.role,
+                            user: payload.data,
+                        };
+                        persistSession(refreshed);
+                        setSession(refreshed);
+
+                        if (pathname === '/login' && refreshed.role) {
+                            window.location.replace(`/${refreshed.role}/dashboard`);
+                        }
+                    }
+                }
+            } catch {
+                // Abaikan error jaringan sementara agar tidak langsung logout saat offline sesaat
+            }
+        })();
+
+        return () => {
+            cancelled = true;
+        };
+    }, [pathname]);
 
     const onLogin = async (credentials) => {
         const response = await fetch(apiBase('/api/auth/login'), {
             method: 'POST',
+            credentials: 'same-origin',
             headers: {
                 'Content-Type': 'application/json',
                 Accept: 'application/json',
+                'X-Requested-With': 'XMLHttpRequest',
                 'X-CSRF-TOKEN': window.__APP_CSRF__,
             },
             body: JSON.stringify(credentials),
         });
 
-        const payload = await response.json();
+        const payload = await response.json().catch(() => ({}));
 
         if (!response.ok) {
-            throw new Error(payload.message || 'Login gagal.');
+            const err = new Error(payload.message || 'Login gagal.');
+            if (response.status === 429 && payload.retry_after) {
+                err.retryAfter = Number(payload.retry_after);
+            }
+            throw err;
         }
 
+        // Token disimpan aman di HttpOnly cookie oleh server, bukan di localStorage
         const nextSession = {
-            token: payload.token,
+            authenticated: true,
             role: payload.user.role,
             user: payload.user,
         };
 
-        saveSession(nextSession);
+        persistSession(nextSession);
         setSession(nextSession);
         window.location.replace(`/${payload.user.role}/dashboard`);
     };
 
     const onLogout = async (reason = null) => {
-        if (session?.token) {
-            await fetch(apiBase('/api/auth/logout'), {
-                method: 'POST',
-                headers: {
-                    Accept: 'application/json',
-                    Authorization: `Bearer ${session.token}`,
-                    'X-CSRF-TOKEN': window.__APP_CSRF__,
-                },
-            }).catch(() => null);
-        }
+        await fetch(apiBase('/api/auth/logout'), {
+            method: 'POST',
+            credentials: 'same-origin',
+            headers: {
+                Accept: 'application/json',
+                'X-Requested-With': 'XMLHttpRequest',
+                'X-CSRF-TOKEN': window.__APP_CSRF__,
+            },
+        }).catch(() => null);
 
         clearSession();
         setSession(null);
@@ -170,7 +215,7 @@ function App() {
 
     // Idle Tracking Effect
     useEffect(() => {
-        if (!session?.token) return;
+        if (!isAuthenticated) return;
 
         // Pengecualian: Jangan aktifkan auto-logout jika siswa sedang dalam ujian
         if (pathname.startsWith('/siswa/cbt/')) {
@@ -212,7 +257,7 @@ function App() {
             if (timeoutId) clearTimeout(timeoutId);
             events.forEach(event => window.removeEventListener(event, throttleReset));
         };
-    }, [session, pathname]);
+    }, [isAuthenticated, pathname]);
 
     const page = useMemo(() => {
         const adminRouteMap = {

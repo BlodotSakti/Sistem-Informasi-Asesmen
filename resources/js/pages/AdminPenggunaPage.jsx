@@ -1,6 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import DashboardLayout from '../components/layout/DashboardLayout';
 import { apiFetch } from '../lib/api';
+import { hasActiveSession } from '../lib/session';
 import { adminNavigation } from './adminNavigation';
 import useAdminWorkspace from '../hooks/useAdminWorkspace';
 import * as XLSX from 'xlsx';
@@ -90,7 +91,7 @@ export default function AdminPenggunaPage({ session, onLogout, mode = 'pengguna'
     };
 
     useEffect(() => {
-        if (!session?.token) return;
+        if (!hasActiveSession(session)) return;
         
         const timer = setTimeout(() => {
             loadUsers(userFilters);

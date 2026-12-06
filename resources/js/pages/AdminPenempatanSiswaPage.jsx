@@ -194,9 +194,11 @@ export default function AdminPenempatanSiswaPage({ session, onLogout }) {
         try {
             const response = await fetch(`${window.location.origin}/api/admin/import-templates/${type}/${format}`, {
                 method: 'GET',
+                credentials: 'same-origin',
                 headers: {
                     Accept: 'application/octet-stream',
-                    Authorization: `Bearer ${session?.token}`,
+                    'X-Requested-With': 'XMLHttpRequest',
+                    ...(session?.token ? { Authorization: `Bearer ${session.token}` } : {}),
                     'X-CSRF-TOKEN': window.__APP_CSRF__,
                 },
             });

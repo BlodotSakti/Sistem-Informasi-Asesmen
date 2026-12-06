@@ -99,16 +99,18 @@ export default function SiswaCbtPage({ session, onLogout, idSesi }) {
         try {
             await fetch(apiBase(`/api/siswa/cbt/${idSesi}/log-pelanggaran`), {
                 method: 'POST',
+                credentials: 'same-origin',
                 headers: {
                     'Content-Type': 'application/json',
                     Accept: 'application/json',
-                    Authorization: `Bearer ${session.token}`,
+                    'X-Requested-With': 'XMLHttpRequest',
+                    ...(session?.token ? { Authorization: `Bearer ${session.token}` } : {}),
                     'X-CSRF-TOKEN': window.__APP_CSRF__ || '',
                 },
                 body: JSON.stringify({ jenis_pelanggaran: jenis, keterangan }),
             });
         } catch { /* silent fail */ }
-    }, [idSesi, session.token, remainingStorageKey]);
+    }, [idSesi, session?.token, remainingStorageKey]);
 
     const saveTimerRef = useRef({});
     const activeSoal = soalData[currentIndex];
@@ -256,9 +258,11 @@ export default function SiswaCbtPage({ session, onLogout, idSesi }) {
             }
 
             const response = await fetch(url.toString(), {
+                credentials: 'same-origin',
                 headers: {
                     Accept: 'application/json',
-                    Authorization: `Bearer ${session.token}`,
+                    'X-Requested-With': 'XMLHttpRequest',
+                    ...(session?.token ? { Authorization: `Bearer ${session.token}` } : {}),
                 },
             });
 
@@ -346,7 +350,7 @@ export default function SiswaCbtPage({ session, onLogout, idSesi }) {
             setLoading(false);
             return false;
         }
-    }, [idSesi, session.token, studentId, storageKey, startStorageKey, remainingStorageKey, tokenStorageKey]);
+    }, [idSesi, session?.token, studentId, storageKey, startStorageKey, remainingStorageKey, tokenStorageKey]);
 
     // Initial load
     useEffect(() => {
@@ -373,17 +377,19 @@ export default function SiswaCbtPage({ session, onLogout, idSesi }) {
             try {
                 await fetch(apiBase(`/api/siswa/cbt/${idSesi}/save-answer`), {
                     method: 'POST',
+                    credentials: 'same-origin',
                     headers: {
                         'Content-Type': 'application/json',
                         Accept: 'application/json',
-                        Authorization: `Bearer ${session.token}`,
+                        'X-Requested-With': 'XMLHttpRequest',
+                        ...(session?.token ? { Authorization: `Bearer ${session.token}` } : {}),
                         'X-CSRF-TOKEN': window.__APP_CSRF__ || '',
                     },
                     body: JSON.stringify({ id_detail: idDetail, teks_jawaban: teksJawaban }),
                 });
             } catch { /* silent fail — localStorage is the backup */ }
         }, 2000);
-    }, [idSesi, session.token]);
+    }, [idSesi, session?.token]);
 
     // Submit handler
     const handleSubmit = useCallback(async () => {
@@ -403,10 +409,12 @@ export default function SiswaCbtPage({ session, onLogout, idSesi }) {
         try {
             const response = await fetch(apiBase(`/api/siswa/cbt/${idSesi}/submit`), {
                 method: 'POST',
+                credentials: 'same-origin',
                 headers: {
                     'Content-Type': 'application/json',
                     Accept: 'application/json',
-                    Authorization: `Bearer ${session.token}`,
+                    'X-Requested-With': 'XMLHttpRequest',
+                    ...(session?.token ? { Authorization: `Bearer ${session.token}` } : {}),
                     'X-CSRF-TOKEN': window.__APP_CSRF__ || '',
                 },
                 body: JSON.stringify({ jawaban: payload }),
@@ -441,7 +449,7 @@ export default function SiswaCbtPage({ session, onLogout, idSesi }) {
             setSubmitErrorPopup(err.message || "Terjadi kesalahan saat mengumpulkan ujian.");
             setSubmitting(false);
         }
-    }, [jawaban, session.token, idSesi, submitting, storageKey, startStorageKey, remainingStorageKey, tokenStorageKey, studentId, soalData]);
+    }, [jawaban, session?.token, idSesi, submitting, storageKey, startStorageKey, remainingStorageKey, tokenStorageKey, studentId, soalData]);
 
     // Timer
     useEffect(() => {

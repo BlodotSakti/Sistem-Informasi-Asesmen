@@ -1,7 +1,9 @@
-import React, { useEffect, useState, useMemo } from 'react';
+import React, { useCallback, useEffect, useState, useMemo } from 'react';
 import DashboardLayout from '../components/layout/DashboardLayout';
 import StatCard from '../components/ui/StatCard';
+import ActivityLogModal, { getLogActionBadge, LogRoleIcon } from '../components/admin/ActivityLogModal';
 import { apiFetch } from '../lib/api';
+import { hasActiveSession } from '../lib/session';
 import { adminNavigation } from './adminNavigation';
 import { LineChart, Line, BarChart, Bar, AreaChart, Area, Cell, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer } from 'recharts';
 
@@ -60,6 +62,8 @@ export default function AdminDashboard({ session, onLogout }) {
     const [chartTypeOpen, setChartTypeOpen] = useState(false);
     const [dataTypeOpen, setDataTypeOpen] = useState(false);
     const [semesterOpen, setSemesterOpen] = useState(false);
+    const [isLogModalOpen, setIsLogModalOpen] = useState(false);
+    const [logModalInitialKategori, setLogModalInitialKategori] = useState('all');
 
     const activeChartData = useMemo(() => {
         if (!data.chart || Object.keys(data.chart).length === 0) return [];
@@ -98,23 +102,27 @@ export default function AdminDashboard({ session, onLogout }) {
 
     const navigation = adminNavigation;
 
-    useEffect(() => {
-        const loadDashboard = async () => {
-            setLoading(true);
-            try {
-                const payload = await apiFetch('/api/admin/dashboard', session);
-                setData(payload);
-            } catch (err) {
-                setError(err.message || 'Gagal memuat data dashboard.');
-            } finally {
-                setLoading(false);
-            }
-        };
-
-        if (session?.token) {
-            loadDashboard();
+    const loadDashboard = useCallback(async () => {
+        if (!hasActiveSession(session)) return;
+        setLoading(true);
+        try {
+            const payload = await apiFetch('/api/admin/dashboard', session);
+            if (payload) setData(payload);
+        } catch (err) {
+            setError(err.message || 'Gagal memuat data dashboard.');
+        } finally {
+            setLoading(false);
         }
     }, [session]);
+
+    useEffect(() => {
+        loadDashboard();
+    }, [loadDashboard]);
+
+    const openLogModal = (kategori = 'all') => {
+        setLogModalInitialKategori(kategori);
+        setIsLogModalOpen(true);
+    };
 
     const renderDashboard = () => (
         <div className="space-y-8">
@@ -378,10 +386,37 @@ export default function AdminDashboard({ session, onLogout }) {
                 </section>
 
                 <section className="rounded-2xl sm:rounded-[2.5rem] border border-border bg-white/60 backdrop-blur-xl p-4 sm:p-8 shadow-sm flex flex-col min-w-0">
-                    <div className="mb-6 flex items-center justify-between">
+                    <div className="mb-4 flex flex-wrap items-start justify-between gap-3">
                         <div>
                             <h4 className="text-lg font-semibold text-slate-900">Catatan Sistem</h4>
-                            <p className="text-sm text-slate-500">Log aktivitas terbaru.</p>
+                            <p className="text-sm text-slate-500">Log aktivitas sistem & autentikasi terbaru.</p>
+                        </div>
+                        <div className="flex flex-wrap items-center gap-2">
+                            <button
+                                type="button"
+                                onClick={loadDashboard}
+                                disabled={loading}
+                                title="Muat ulang catatan sistem"
+                                className="inline-flex items-center justify-center rounded-xl border border-slate-200 bg-white p-2 text-slate-600 shadow-xs transition hover:bg-slate-50 hover:text-slate-900 disabled:opacity-50"
+                            >
+                                <svg xmlns="http://www.w3.org/2000/svg" className={`h-4 w-4 ${loading ? 'animate-spin' : ''}`} fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
+                                    <path strokeLinecap="round" strokeLinejoin="round" d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15" />
+                                </svg>
+                            </button>
+                            <button
+                                type="button"
+                                onClick={() => openLogModal('autentikasi')}
+                                className="inline-flex items-center gap-1.5 rounded-xl border border-indigo-200 bg-indigo-50 px-3 py-1.5 text-xs font-semibold text-indigo-700 transition hover:bg-indigo-100"
+                            >
+                                Log Login
+                            </button>
+                            <button
+                                type="button"
+                                onClick={() => openLogModal('all')}
+                                className="inline-flex items-center gap-1.5 rounded-xl bg-primary px-3 py-1.5 text-xs font-semibold text-white shadow-xs transition hover:bg-primary/90"
+                            >
+                                Lihat Semua Log
+                            </button>
                         </div>
                     </div>
                     
@@ -398,43 +433,47 @@ export default function AdminDashboard({ session, onLogout }) {
                             ))}
                         </div>
                     ) : (
-                        <div className="flex flex-col gap-4 max-h-[380px] overflow-y-auto custom-scrollbar pr-2">
+                        <div className="flex flex-col gap-3 max-h-[380px] overflow-y-auto custom-scrollbar pr-1">
                             {data.logs.length === 0 ? (
                                 <p className="text-sm text-slate-500 py-4 text-center">Belum ada riwayat aktivitas.</p>
                             ) : (
-                                data.logs.map((log) => (
-                                    <div key={log.id} className="flex items-start gap-3 rounded-xl p-2 transition hover:bg-slate-50">
-                                        <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-primary/5 text-primary">
-                                            {log.role === 'admin' && (
-                                                <svg xmlns="http://www.w3.org/2000/svg" className="h-5 w-5" viewBox="0 0 20 20" fill="currentColor">
-                                                    <path fillRule="evenodd" d="M10 9a3 3 0 100-6 3 3 0 000 6zm-7 9a7 7 0 1114 0H3z" clipRule="evenodd" />
-                                                </svg>
-                                            )}
-                                            {log.role === 'guru' && (
-                                                <svg xmlns="http://www.w3.org/2000/svg" className="h-5 w-5" viewBox="0 0 20 20" fill="currentColor">
-                                                    <path d="M10.394 2.08a1 1 0 00-.788 0l-7 3a1 1 0 000 1.84L5.25 8.051a.999.999 0 01.356-.257l4-1.714a1 1 0 11.788 1.838L7.667 9.088l1.94.831a1 1 0 00.787 0l7-3a1 1 0 000-1.838l-7-3zM3.31 9.397L5 10.12v4.102a8.969 8.969 0 00-1.05-.174 1 1 0 01-.89-.89 11.115 11.115 0 01.25-3.762zM9.3 16.573A9.026 9.026 0 007 14.935v-3.957l1.818.78a3 3 0 002.364 0l5.508-2.361a11.026 11.026 0 01.25 3.762 1 1 0 01-.89.89 8.968 8.968 0 00-5.35 2.524 1 1 0 01-1.4 0zM6 18a1 1 0 001-1v-2.065a8.935 8.935 0 00-2-.712V17a1 1 0 001 1z" />
-                                                </svg>
-                                            )}
-                                            {log.role === 'siswa' && (
-                                                <svg xmlns="http://www.w3.org/2000/svg" className="h-5 w-5" viewBox="0 0 20 20" fill="currentColor">
-                                                    <path d="M9 4.804A7.968 7.968 0 005.5 4c-1.255 0-2.443.29-3.5.804v10A7.969 7.969 0 015.5 14c1.669 0 3.218.51 4.5 1.385A7.962 7.962 0 0114.5 14c1.255 0 2.443.29 3.5.804v-10A7.968 7.968 0 0014.5 4c-1.255 0-2.443.29-3.5.804V12a1 1 0 11-2 0V4.804z" />
-                                                </svg>
-                                            )}
+                                data.logs.map((log) => {
+                                    const badge = getLogActionBadge(log.tipe_aksi);
+                                    return (
+                                        <div key={log.id} className="flex items-start gap-3 rounded-xl p-2 transition hover:bg-slate-50">
+                                            <LogRoleIcon role={log.role} tipeAksi={log.tipe_aksi} />
+                                            <div className="flex-1 min-w-0">
+                                                <div className="flex flex-wrap items-center gap-1.5">
+                                                    <p className="truncate text-sm font-medium text-slate-900">{log.nama_lengkap}</p>
+                                                    <span className={`inline-flex items-center rounded-full border px-2 py-0.5 text-[10px] font-bold ${badge.className}`}>
+                                                        {badge.label}
+                                                    </span>
+                                                </div>
+                                                <p className="mt-0.5 text-xs text-slate-500 leading-relaxed break-words">{log.deskripsi}</p>
+                                            </div>
+                                            <div className="shrink-0 text-right">
+                                                <span className="text-[11px] font-medium text-slate-400 whitespace-nowrap">{log.tanggal}</span>
+                                            </div>
                                         </div>
-                                        <div className="flex-1 min-w-0">
-                                            <p className="truncate text-sm font-medium text-slate-900">{log.nama_lengkap}</p>
-                                            <p className="text-xs text-slate-500 leading-relaxed">{log.deskripsi}</p>
-                                        </div>
-                                        <div className="shrink-0 text-right">
-                                            <span className="text-xs font-medium text-slate-400">{log.tanggal}</span>
-                                        </div>
-                                    </div>
-                                ))
+                                    );
+                                })
                             )}
                         </div>
                     )}
+                    {!loading && data.logs.length > 5 && (
+                        <p className="mt-3 text-[11px] font-medium text-slate-400 text-center">
+                            Gulir untuk melihat lainnya atau klik Lihat Semua Log
+                        </p>
+                    )}
                 </section>
             </div>
+
+            <ActivityLogModal
+                isOpen={isLogModalOpen}
+                onClose={() => setIsLogModalOpen(false)}
+                session={session}
+                initialKategori={logModalInitialKategori}
+            />
         </div>
     );
 

@@ -3,6 +3,7 @@
 namespace App\Http\Controllers\Api;
 
 use App\Http\Controllers\Controller;
+use App\Models\LogAktivitas;
 use App\Models\Pengguna;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
@@ -35,14 +36,42 @@ class ProfileController extends Controller
             $user->username = $data['username'];
         }
 
-        if (!empty($data['password'])) {
+        $passwordChanged = ! empty($data['password']);
+        if ($passwordChanged) {
             $user->password = Hash::make($data['password']);
         }
 
         $user->save();
 
+        if ($passwordChanged) {
+            $currentTokenId = $user->currentAccessToken()?->id;
+
+            // Cabut seluruh token perangkat lain agar sesi lain tidak lagi bisa mengakses akun
+            if ($currentTokenId) {
+                $user->tokens()->where('id', '!=', $currentTokenId)->delete();
+            } else {
+                $user->tokens()->delete();
+            }
+
+            try {
+                LogAktivitas::create([
+                    'id_pengguna_aktor' => $user->id_pengguna,
+                    'tipe_aksi' => 'keamanan',
+                    'deskripsi' => sprintf(
+                        'Mengubah password akun (%s) dari IP %s — sesi perangkat lain dicabut.',
+                        $user->role,
+                        $request->ip() ?: '-'
+                    ),
+                ]);
+            } catch (\Throwable) {
+                // Jangan gagalkan update profil jika logging terkendala
+            }
+        }
+
         return response()->json([
-            'message' => 'Kredensial akun berhasil diperbarui.',
+            'message' => $passwordChanged
+                ? 'Password berhasil diperbarui dan sesi perangkat lain telah dicabut.'
+                : 'Kredensial akun berhasil diperbarui.',
         ]);
     }
 }

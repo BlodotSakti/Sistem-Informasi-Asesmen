@@ -4,22 +4,25 @@ import BrandMark from '../components/ui/BrandMark';
 const heroPoints = [
     'Login menggunakan username akun sekolah yang sudah terdaftar.',
     'Akses dibatasi untuk siswa, guru, dan operator internal.',
-    'Data tersimpan aman melalui token Laravel Sanctum.',
+    'Sesi autentikasi dilindungi cookie HttpOnly Laravel Sanctum.',
 ];
 
 export default function LoginPage({ session, onLogin }) {
     const [form, setForm] = useState({ username: '', password: '' });
     const [error, setError] = useState('');
+    const [retryAfter, setRetryAfter] = useState(0);
     const [loading, setLoading] = useState(false);
     const [showPassword, setShowPassword] = useState(false);
     const [isForgotPasswordModalOpen, setIsForgotPasswordModalOpen] = useState(false);
 
     useEffect(() => {
-        if (session?.role) {
-            window.location.replace(`/${session.role}/dashboard`);
+        // Cek apakah ada pesan sesi berakhir / login di perangkat lain / idle timeout
+        const sessionMessage = localStorage.getItem('sia-session-message');
+        if (sessionMessage) {
+            setError(sessionMessage);
+            localStorage.removeItem('sia-session-message');
         }
 
-        // Cek apakah baru saja di-logout otomatis karena idle
         const isSessionExpired = localStorage.getItem('sia-session-expired');
         if (isSessionExpired === 'true') {
             setError('Sesi Anda telah habis karena tidak ada aktivitas. Silakan login kembali.');
@@ -27,19 +30,43 @@ export default function LoginPage({ session, onLogin }) {
         }
     }, [session]);
 
+    useEffect(() => {
+        if (retryAfter <= 0) return;
+
+        const timer = setInterval(() => {
+            setRetryAfter((prev) => {
+                if (prev <= 1) {
+                    clearInterval(timer);
+                    return 0;
+                }
+                return prev - 1;
+            });
+        }, 1000);
+
+        return () => clearInterval(timer);
+    }, [retryAfter]);
+
     const handleSubmit = async (event) => {
         event.preventDefault();
+        if (retryAfter > 0) return;
         setError('');
         setLoading(true);
 
         try {
             await onLogin(form);
         } catch (exception) {
+            if (exception?.retryAfter && exception.retryAfter > 0) {
+                setRetryAfter(exception.retryAfter);
+            }
             setError(exception.message || 'Login gagal.');
         } finally {
             setLoading(false);
         }
     };
+
+    const displayedError = retryAfter > 0
+        ? `Terlalu banyak percobaan login gagal. Silakan coba lagi dalam ${retryAfter} detik.`
+        : error;
 
     return (
         <>
@@ -139,18 +166,18 @@ export default function LoginPage({ session, onLogin }) {
                                         </button>
                                     </div>
 
-                                    {error ? (
+                                    {displayedError ? (
                                         <div className="rounded-2xl border border-rose-200 bg-rose-50 px-4 py-3 text-sm text-rose-700">
-                                            {error}
+                                            {displayedError}
                                         </div>
                                     ) : null}
 
                                     <button
                                         type="submit"
-                                        disabled={loading}
+                                        disabled={loading || retryAfter > 0}
                                         className="flex w-full items-center justify-center rounded-2xl bg-primary px-4 py-3.5 text-sm font-semibold tracking-wide text-white transition hover:bg-primary/85 disabled:cursor-not-allowed disabled:opacity-70"
                                     >
-                                        {loading ? 'Memproses...' : 'Masuk'}
+                                        {loading ? 'Memproses...' : retryAfter > 0 ? `Tunggu ${retryAfter} detik...` : 'Masuk'}
                                     </button>
                                 </form>
 

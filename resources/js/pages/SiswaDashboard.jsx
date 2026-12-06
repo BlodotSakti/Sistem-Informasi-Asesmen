@@ -430,22 +430,38 @@ export default function SiswaDashboard({ session, onLogout }) {
                         </div>
 
                         {/* Timeline Pembelajaran */}
-                        <div className="rounded-2xl sm:rounded-[2.5rem] border border-border bg-white/70 p-4 sm:p-6 backdrop-blur-xl shadow-sm">
-                            <p className="text-[10px] sm:text-xs font-bold uppercase tracking-[0.3em] text-slate-500">Aktivitas</p>
-                            <h3 className="mt-1 text-lg sm:text-xl lg:text-2xl font-extrabold text-slate-900 tracking-tight">Timeline Pembelajaran</h3>
-                            <div className="mt-5 space-y-4 relative before:absolute before:inset-0 before:ml-5 before:-translate-x-px before:h-full before:w-0.5 before:bg-gradient-to-b before:from-transparent before:via-slate-200 before:to-transparent">
-                                {timelineData.length > 0 ? timelineData.map((item) => (
-                                    <div key={item.id} className="relative flex items-start gap-4">
-                                        <div className="flex-shrink-0 w-10 h-10 rounded-full border-4 border-white bg-primary/10 text-primary shadow flex items-center justify-center text-lg z-10 transition-transform hover:scale-110">{item.icon}</div>
-                                        <div className="flex-1 min-w-0 p-3 sm:p-4 rounded-2xl border border-slate-100 bg-white shadow-sm transition-all hover:shadow-md hover:border-primary/20">
-                                            <div className="font-bold text-slate-900 text-sm leading-snug">{item.title}</div>
-                                            <div className="text-xs font-medium text-slate-500 mt-1">{item.date}</div>
-                                        </div>
-                                    </div>
-                                )) : (
-                                    <div className="ml-14 text-sm text-slate-400 italic py-4">Belum ada aktivitas belajar yang terekam.</div>
+                        <div className="rounded-2xl sm:rounded-[2.5rem] border border-border bg-white/70 p-4 sm:p-6 backdrop-blur-xl shadow-sm flex flex-col">
+                            <div className="flex flex-wrap items-start justify-between gap-2">
+                                <div>
+                                    <p className="text-[10px] sm:text-xs font-bold uppercase tracking-[0.3em] text-slate-500">Aktivitas</p>
+                                    <h3 className="mt-1 text-lg sm:text-xl lg:text-2xl font-extrabold text-slate-900 tracking-tight">Timeline Pembelajaran</h3>
+                                </div>
+                                {timelineData.length > 0 && (
+                                    <span className="inline-flex items-center rounded-full border border-slate-200 bg-slate-50 px-3 py-1 text-xs font-semibold text-slate-600">
+                                        {timelineData.length} Aktivitas
+                                    </span>
                                 )}
                             </div>
+                            <div className="mt-4 max-h-[395px] overflow-y-auto custom-scrollbar pr-1.5 sm:pr-2">
+                                <div className="relative space-y-3 py-0.5 before:absolute before:inset-y-0 before:left-5 before:-translate-x-px before:w-0.5 before:bg-gradient-to-b before:from-transparent before:via-slate-200 before:to-transparent">
+                                    {timelineData.length > 0 ? timelineData.map((item) => (
+                                        <div key={item.id} className="relative flex items-start gap-3 sm:gap-4">
+                                            <div className="flex-shrink-0 w-10 h-10 rounded-full border-4 border-white bg-primary/10 text-primary shadow flex items-center justify-center text-base sm:text-lg z-10 transition-transform hover:scale-110">{item.icon}</div>
+                                            <div className="flex-1 min-w-0 px-3 py-2.5 sm:px-4 sm:py-3 rounded-2xl border border-slate-100 bg-white shadow-sm transition-all hover:shadow-md hover:border-primary/20">
+                                                <div className="font-bold text-slate-900 text-sm leading-snug break-words">{item.title}</div>
+                                                <div className="text-xs font-medium text-slate-500 mt-1">{item.date}</div>
+                                            </div>
+                                        </div>
+                                    )) : (
+                                        <div className="ml-14 text-sm text-slate-400 italic py-4">Belum ada aktivitas belajar yang terekam.</div>
+                                    )}
+                                </div>
+                            </div>
+                            {timelineData.length > 5 && (
+                                <p className="mt-3 text-[11px] font-medium text-slate-400 text-center">
+                                    Gulir ke bawah untuk melihat aktivitas lainnya
+                                </p>
+                            )}
                         </div>
                     </div>
 
@@ -476,27 +492,36 @@ export default function SiswaDashboard({ session, onLogout }) {
                         {/* Galeri Lencana */}
                         <div className="rounded-2xl sm:rounded-[2.5rem] border border-border bg-gradient-to-b from-slate-950 to-slate-900 p-4 sm:p-6 shadow-xl flex flex-col relative overflow-hidden">
                             <div className="absolute top-0 right-0 w-32 h-32 bg-amber-500/20 blur-[50px] rounded-full pointer-events-none" />
-                            <div className="relative z-10 mb-4">
-                                <p className="text-[10px] sm:text-xs font-bold uppercase tracking-[0.3em] text-amber-400">Gamifikasi</p>
-                                <h3 className="mt-1 text-base sm:text-xl font-extrabold text-white">Galeri Lencana</h3>
-                                <p className="text-xs text-slate-400 mt-1">Koleksi apresiasi spesial dari gurumu!</p>
-                            </div>
-                            <div className="relative z-10 grid grid-cols-3 gap-2 sm:gap-3 pb-6">
-                                {badgeData.length > 0 ? badgeData.map((badge) => (
-                                    <div key={badge.id_apresiasi} className="group relative flex flex-col items-center">
-                                        <div className="w-16 h-16 sm:w-20 sm:h-20 rounded-2xl flex items-center justify-center shadow-lg shadow-amber-500/10 transition-transform group-hover:scale-110 group-hover:rotate-3 cursor-pointer">
-                                            <BadgeIcon name={badge.jenis_badge} className="w-12 h-12 sm:w-16 sm:h-16" />
-                                        </div>
-                                        <div className="mt-2 text-center opacity-0 group-hover:opacity-100 transition-opacity absolute -bottom-8 w-max px-3 bg-slate-800 text-white text-[10px] font-bold py-1.5 rounded-lg z-20 pointer-events-none shadow-xl">
-                                            {badge.jenis_badge}
-                                            <div className="absolute left-1/2 -top-1 -translate-x-1/2 border-4 border-transparent border-b-slate-800"></div>
-                                        </div>
-                                    </div>
-                                )) : (
-                                    <div className="col-span-3 text-center text-xs text-slate-400 italic py-4">Belum ada lencana yang diraih.</div>
+                            <div className="relative z-10 mb-4 flex items-start justify-between gap-2">
+                                <div>
+                                    <p className="text-[10px] sm:text-xs font-bold uppercase tracking-[0.3em] text-amber-400">Gamifikasi</p>
+                                    <h3 className="mt-1 text-base sm:text-xl font-extrabold text-white">Galeri Lencana</h3>
+                                    <p className="text-xs text-slate-400 mt-1">Koleksi apresiasi spesial dari gurumu!</p>
+                                </div>
+                                {badgeData.length > 0 && (
+                                    <span className="inline-flex shrink-0 items-center rounded-full bg-amber-400/15 border border-amber-400/30 px-2.5 py-0.5 text-[11px] font-bold text-amber-300">
+                                        {badgeData.length} Lencana
+                                    </span>
                                 )}
-                                <div className="flex flex-col items-center justify-center">
-                                    <div className="w-14 h-14 sm:w-16 sm:h-16 rounded-2xl border-2 border-dashed border-slate-700 bg-slate-800/50 flex items-center justify-center text-slate-600 text-xl font-black">?</div>
+                            </div>
+                            <div className="relative z-10 max-h-[290px] overflow-y-auto custom-scrollbar pr-1">
+                                <div className="grid grid-cols-3 gap-2 sm:gap-3 pt-1 pb-8">
+                                    {badgeData.length > 0 ? badgeData.map((badge) => (
+                                        <div key={badge.id_apresiasi} className="group relative flex flex-col items-center">
+                                            <div className="w-16 h-16 sm:w-20 sm:h-20 rounded-2xl flex items-center justify-center shadow-lg shadow-amber-500/10 transition-transform group-hover:scale-110 group-hover:rotate-3 cursor-pointer">
+                                                <BadgeIcon name={badge.jenis_badge} className="w-12 h-12 sm:w-16 sm:h-16" />
+                                            </div>
+                                            <div className="mt-2 text-center opacity-0 group-hover:opacity-100 transition-opacity absolute -bottom-8 w-max max-w-[140px] truncate px-3 bg-slate-800 text-white text-[10px] font-bold py-1.5 rounded-lg z-20 pointer-events-none shadow-xl">
+                                                {badge.jenis_badge}
+                                                <div className="absolute left-1/2 -top-1 -translate-x-1/2 border-4 border-transparent border-b-slate-800"></div>
+                                            </div>
+                                        </div>
+                                    )) : (
+                                        <div className="col-span-3 text-center text-xs text-slate-400 italic py-4">Belum ada lencana yang diraih.</div>
+                                    )}
+                                    <div className="flex flex-col items-center justify-center">
+                                        <div className="w-14 h-14 sm:w-16 sm:h-16 rounded-2xl border-2 border-dashed border-slate-700 bg-slate-800/50 flex items-center justify-center text-slate-600 text-xl font-black">?</div>
+                                    </div>
                                 </div>
                             </div>
                         </div>

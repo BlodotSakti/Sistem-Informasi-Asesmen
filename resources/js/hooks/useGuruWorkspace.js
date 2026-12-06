@@ -1,5 +1,6 @@
 import { useState, useEffect, useCallback } from 'react';
 import { apiFetch } from '../lib/api';
+import { hasActiveSession } from '../lib/session';
 
 export default function useGuruWorkspace(session) {
     const [summary, setSummary] = useState(null);
@@ -18,7 +19,7 @@ export default function useGuruWorkspace(session) {
     const [error, setError] = useState('');
 
     const loadData = useCallback(async (mounted = true) => {
-        if (!session?.token) return;
+        if (!hasActiveSession(session)) return;
         
         try {
             setLoading(true);

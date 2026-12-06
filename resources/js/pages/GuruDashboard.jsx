@@ -215,25 +215,34 @@ export default function GuruDashboard({ session, onLogout }) {
                             </div>
                         </section>
                         
-                        <section className="rounded-2xl sm:rounded-[2rem] border border-border bg-white/60 p-4 sm:p-6 backdrop-blur-xl shadow-sm flex flex-col">
-                            <p className="text-xs font-semibold uppercase tracking-[0.3em] text-slate-500">To-Do Prioritas</p>
-                            <h3 className="mt-2 text-xl font-bold text-slate-900">Jadwal Asesmen</h3>
-                            <p className="mt-1 text-sm text-slate-500">Daftar agenda CBT terdekat yang butuh perhatian.</p>
-                            <div className="mt-6 flex-grow space-y-4">
+                        <section className="rounded-2xl sm:rounded-[2.5rem] border border-border bg-white/60 p-4 sm:p-6 backdrop-blur-xl shadow-sm flex flex-col min-w-0">
+                            <div className="flex items-start justify-between gap-2">
+                                <div>
+                                    <p className="text-[10px] sm:text-xs font-bold uppercase tracking-[0.3em] text-slate-500">To-Do Prioritas</p>
+                                    <h3 className="mt-1 text-lg sm:text-xl font-extrabold text-slate-900 tracking-tight">Jadwal Asesmen</h3>
+                                    <p className="mt-1 text-xs sm:text-sm text-slate-500">Daftar agenda CBT terdekat yang butuh perhatian.</p>
+                                </div>
+                                {(summary?.upcoming_schedules || []).length > 0 && (
+                                    <span className="inline-flex shrink-0 items-center rounded-full border border-amber-200 bg-amber-50 px-2.5 py-1 text-xs font-semibold text-amber-700">
+                                        {summary.upcoming_schedules.length} Agenda
+                                    </span>
+                                )}
+                            </div>
+                            <div className="mt-5 max-h-[360px] overflow-y-auto custom-scrollbar pr-1.5 space-y-3">
                                 {(summary?.upcoming_schedules || []).map((item) => (
-                                    <div key={item.title + item.meta} className="rounded-2xl border border-border bg-white p-5 transition-all hover:bg-slate-50 hover:shadow-md cursor-default shadow-sm group">
-                                        <p className="font-semibold text-slate-900 group-hover:text-primary transition-colors">{item.title}</p>
-                                        <p className="mt-1 text-sm text-slate-500 flex items-center gap-2">
-                                            <svg xmlns="http://www.w3.org/2000/svg" className="h-4 w-4" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                                    <div key={item.title + item.meta} className="rounded-2xl border border-border bg-white p-4 transition-all hover:bg-slate-50 hover:shadow-md cursor-default shadow-sm group">
+                                        <p className="font-semibold text-sm text-slate-900 group-hover:text-primary transition-colors break-words">{item.title}</p>
+                                        <p className="mt-1 text-xs sm:text-sm text-slate-500 flex items-center gap-2">
+                                            <svg xmlns="http://www.w3.org/2000/svg" className="h-4 w-4 shrink-0" fill="none" viewBox="0 0 24 24" stroke="currentColor">
                                               <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 8v4l3 3m6-3a9 9 0 11-18 0 9 9 0 0118 0z" />
                                             </svg>
-                                            {item.meta}
+                                            <span className="truncate">{item.meta}</span>
                                         </p>
-                                        <p className="mt-3 inline-block rounded-lg bg-amber-50 px-3 py-1.5 text-xs font-semibold text-amber-700 border border-amber-200/50">{item.note}</p>
+                                        <p className="mt-2.5 inline-block rounded-lg bg-amber-50 px-3 py-1 text-xs font-semibold text-amber-700 border border-amber-200/50">{item.note}</p>
                                     </div>
                                 ))}
                                 {!loading && (summary?.upcoming_schedules || []).length === 0 ? (
-                                    <div className="flex h-32 flex-col items-center justify-center rounded-2xl bg-slate-50 px-4 py-3 text-sm text-slate-500 text-center border border-dashed border-slate-300">
+                                    <div className="flex h-36 flex-col items-center justify-center rounded-2xl bg-slate-50 px-4 py-3 text-sm text-slate-500 text-center border border-dashed border-slate-300">
                                         <svg xmlns="http://www.w3.org/2000/svg" className="h-8 w-8 text-slate-400 mb-2" fill="none" viewBox="0 0 24 24" stroke="currentColor">
                                           <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M9 5H7a2 2 0 00-2 2v12a2 2 0 002 2h10a2 2 0 002-2V7a2 2 0 00-2-2h-2M9 5a2 2 0 002 2h2a2 2 0 002-2M9 5a2 2 0 012-2h2a2 2 0 012 2" />
                                         </svg>
@@ -241,6 +250,11 @@ export default function GuruDashboard({ session, onLogout }) {
                                     </div>
                                 ) : null}
                             </div>
+                            {(summary?.upcoming_schedules || []).length > 3 && (
+                                <p className="mt-3 text-[11px] font-medium text-slate-400 text-center">
+                                    Gulir ke bawah untuk melihat jadwal lainnya
+                                </p>
+                            )}
                         </section>
                     </div>
                 </div>

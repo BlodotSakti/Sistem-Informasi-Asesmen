@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState } from 'react';
 import DashboardLayout from '../components/layout/DashboardLayout';
 import StatCard from '../components/ui/StatCard';
 import { apiFetch } from '../lib/api';
+import { hasActiveSession } from '../lib/session';
 import { siswaNavigation } from './siswa/siswaNavigation';
 import ProfileCredentialsForm from '../components/profile/ProfileCredentialsForm';
 
@@ -34,7 +35,7 @@ export default function SiswaProfilePage({ session, onLogout }) {
             }
         };
 
-        if (session?.token) {
+        if (hasActiveSession(session)) {
             loadSummary();
         }
 

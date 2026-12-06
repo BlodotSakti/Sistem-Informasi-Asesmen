@@ -22,17 +22,12 @@ export default function NotificationPanel() {
 
     const fetchNotifications = async () => {
         try {
-            let token = '';
-            try {
-                const sessionData = JSON.parse(localStorage.getItem('sia-session') || 'null');
-                if (sessionData && sessionData.token) token = sessionData.token;
-            } catch (e) { /* ignore */ }
-
             const response = await fetch(apiBase('/api/siswa/notifications'), {
+                credentials: 'same-origin',
                 headers: {
-                    'Accept': 'application/json',
-                    'Authorization': token ? `Bearer ${token}` : ''
-                }
+                    Accept: 'application/json',
+                    'X-Requested-With': 'XMLHttpRequest',
+                },
             });
             if (!response.ok) throw new Error('Failed to fetch');
             const data = await response.json();

@@ -6,6 +6,7 @@ import ImageLightboxModal from '../components/ui/ImageLightboxModal';
 import CbtAudioPlayer from '../components/ui/CbtAudioPlayer';
 import { siswaNavigation } from './siswa/siswaNavigation';
 import { apiFetch, getMediaUrl } from '../lib/api';
+import { hasActiveSession } from '../lib/session';
 import { PopupModal } from '../components/ui/ConfirmModal';
 
 export default function SiswaCbtHistoryPage({ session, onLogout }) {
@@ -20,7 +21,7 @@ export default function SiswaCbtHistoryPage({ session, onLogout }) {
     const [zoomedImageUrl, setZoomedImageUrl] = useState(null);
 
     useEffect(() => {
-        if (!session?.token) return;
+        if (!hasActiveSession(session)) return;
         let mounted = true;
 
         (async () => {

@@ -11,17 +11,30 @@ export function getMediaUrl(path) {
     return `/storage/${path}`;
 }
 
+export function authHeaders(session, extra = {}) {
+    const headers = {
+        Accept: 'application/json',
+        'X-Requested-With': 'XMLHttpRequest',
+        ...extra,
+    };
+
+    if (session?.token) {
+        headers.Authorization = `Bearer ${session.token}`;
+    }
+
+    return headers;
+}
+
 export async function apiFetch(path, session, options = {}) {
     const isJsonBody = options.body && typeof options.body === 'string' && (options.body.startsWith('{') || options.body.startsWith('['));
 
     const response = await fetch(apiBase(path), {
+        credentials: 'same-origin',
         ...options,
-        headers: {
+        headers: authHeaders(session, {
             ...(isJsonBody ? { 'Content-Type': 'application/json' } : {}),
-            Accept: 'application/json',
             ...(options.headers || {}),
-            ...(session?.token ? { Authorization: `Bearer ${session.token}` } : {}),
-        },
+        }),
     });
 
     const contentType = response.headers.get('content-type') || '';
@@ -30,6 +43,10 @@ export async function apiFetch(path, session, options = {}) {
     if (!response.ok) {
         if (response.status === 401) {
             localStorage.removeItem('sia-session');
+            localStorage.setItem(
+                'sia-session-message',
+                'Sesi login Anda telah berakhir atau akun sedang digunakan di perangkat lain. Silakan login kembali.'
+            );
             window.location.replace('/login');
             return;
         }

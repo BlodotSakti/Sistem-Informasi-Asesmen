@@ -150,8 +150,10 @@ export default function GuruJadwalCbtPage({ session, onLogout }) {
         setDownloadingPdf(withKunci ? 'kunci' : 'siswa');
         try {
             const response = await fetch(apiBase(`/api/guru/sesi-asesmen/${sesi.id_sesi}/export-soal-pdf?kunci=${withKunci ? 1 : 0}`), {
+                credentials: 'same-origin',
                 headers: {
                     Accept: 'application/pdf',
+                    'X-Requested-With': 'XMLHttpRequest',
                     ...(session?.token ? { Authorization: `Bearer ${session.token}` } : {}),
                 },
             });

@@ -80,12 +80,13 @@ export default function AdminBackupPage({ session, onLogout }) {
 
     const handleDownloadBackup = (fileName) => {
         const url = `/api/admin/backup/download/${fileName}`;
-        const token = session?.token;
         
         fetch(url, {
+            credentials: 'same-origin',
             headers: {
-                'Authorization': `Bearer ${token}`
-            }
+                'X-Requested-With': 'XMLHttpRequest',
+                ...(session?.token ? { Authorization: `Bearer ${session.token}` } : {}),
+            },
         })
         .then(response => {
             if (!response.ok) throw new Error('Gagal mengunduh file (Mungkin karena sesi habis)');

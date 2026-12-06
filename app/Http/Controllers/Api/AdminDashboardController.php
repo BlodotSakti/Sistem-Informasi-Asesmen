@@ -6,15 +6,19 @@ use App\Http\Controllers\Controller;
 use App\Models\Guru;
 use App\Models\Siswa;
 use App\Models\Kelas;
+use App\Models\LogAktivitas;
 use App\Models\TahunAjaran;
 use App\Models\Pengguna;
 use App\Models\MataPelajaran;
 use Illuminate\Http\JsonResponse;
+use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
 use Carbon\Carbon;
 
 class AdminDashboardController extends Controller
 {
+    private const AUTH_LOG_TYPES = ['login', 'login_gagal', 'login_diblokir', 'logout', 'keamanan'];
+
     public function index(): JsonResponse
     {
         $totalGuru = Guru::count();
@@ -35,21 +39,13 @@ class AdminDashboardController extends Controller
             
         $totalMapel = MataPelajaran::count();
 
-        // System Logs: Fetch from LogAktivitas table
-        $recentLogs = \App\Models\LogAktivitas::with(['aktor.admin', 'aktor.guru', 'aktor.siswa'])
+        // System Logs: Fetch from LogAktivitas table (termasuk log autentikasi terbaru)
+        $recentLogs = LogAktivitas::with(['aktor.admin', 'aktor.guru', 'aktor.siswa'])
             ->latest('created_at')
+            ->latest('id_log')
             ->limit(10)
             ->get()
-            ->map(function ($log) {
-                $profile = $log->aktor?->admin ?? $log->aktor?->guru ?? $log->aktor?->siswa;
-                return [
-                    'id' => $log->id_log,
-                    'tanggal' => $log->created_at->format('Y-m-d H:i'),
-                    'deskripsi' => $log->deskripsi,
-                    'nama_lengkap' => $profile?->nama_lengkap ?? $log->aktor?->username ?? 'Sistem',
-                    'role' => $log->aktor?->role ?? 'admin',
-                ];
-            });
+            ->map(fn (LogAktivitas $log): array => $this->formatLogItem($log));
 
         // Chart Data Aggregations
         $chartData = [
@@ -145,5 +141,94 @@ class AdminDashboardController extends Controller
             'tahun_ajaran_options' => $tahunAjaranOptions,
             'logs' => $recentLogs,
         ]);
+    }
+
+    public function logs(Request $request): JsonResponse
+    {
+        $kategori = trim((string) $request->query('kategori', 'all'));
+        $role = trim((string) $request->query('role', 'all'));
+        $search = trim((string) $request->query('search', ''));
+        $perPage = max(5, min(50, (int) $request->query('per_page', 15)));
+
+        $query = LogAktivitas::query()
+            ->with(['aktor.admin', 'aktor.guru', 'aktor.siswa'])
+            ->latest('created_at')
+            ->latest('id_log');
+
+        if ($kategori !== '' && $kategori !== 'all') {
+            if ($kategori === 'autentikasi') {
+                $query->whereIn('tipe_aksi', self::AUTH_LOG_TYPES);
+            } elseif ($kategori === 'sistem') {
+                $query->whereNotIn('tipe_aksi', self::AUTH_LOG_TYPES);
+            } else {
+                $query->where('tipe_aksi', $kategori);
+            }
+        }
+
+        if ($role !== '' && $role !== 'all') {
+            if ($role === 'sistem') {
+                $query->whereNull('id_pengguna_aktor');
+            } else {
+                $query->whereHas('aktor', fn ($q) => $q->where('role', $role));
+            }
+        }
+
+        if ($search !== '') {
+            $like = '%' . $search . '%';
+            $query->where(function ($q) use ($like): void {
+                $q->where('deskripsi', 'like', $like)
+                    ->orWhere('tipe_aksi', 'like', $like)
+                    ->orWhereHas('aktor', function ($aq) use ($like): void {
+                        $aq->where('username', 'like', $like)
+                            ->orWhereHas('admin', fn ($p) => $p->where('nama_lengkap', 'like', $like))
+                            ->orWhereHas('guru', fn ($p) => $p->where('nama_lengkap', 'like', $like))
+                            ->orWhereHas('siswa', fn ($p) => $p->where('nama_lengkap', 'like', $like));
+                    });
+            });
+        }
+
+        $paginator = $query->paginate($perPage);
+
+        $summaryCounts = LogAktivitas::query()
+            ->select('tipe_aksi', DB::raw('COUNT(*) as total'))
+            ->groupBy('tipe_aksi')
+            ->pluck('total', 'tipe_aksi');
+
+        return response()->json([
+            'data' => collect($paginator->items())
+                ->map(fn (LogAktivitas $log): array => $this->formatLogItem($log))
+                ->values(),
+            'meta' => [
+                'current_page' => $paginator->currentPage(),
+                'last_page' => $paginator->lastPage(),
+                'per_page' => $paginator->perPage(),
+                'total' => $paginator->total(),
+                'from' => $paginator->firstItem(),
+                'to' => $paginator->lastItem(),
+            ],
+            'summary' => [
+                'total' => (int) $summaryCounts->sum(),
+                'login' => (int) ($summaryCounts['login'] ?? 0),
+                'login_gagal' => (int) ($summaryCounts['login_gagal'] ?? 0),
+                'login_diblokir' => (int) ($summaryCounts['login_diblokir'] ?? 0),
+                'logout' => (int) ($summaryCounts['logout'] ?? 0),
+                'keamanan' => (int) ($summaryCounts['keamanan'] ?? 0),
+            ],
+        ]);
+    }
+
+    protected function formatLogItem(LogAktivitas $log): array
+    {
+        $profile = $log->aktor?->admin ?? $log->aktor?->guru ?? $log->aktor?->siswa;
+
+        return [
+            'id' => $log->id_log,
+            'tipe_aksi' => $log->tipe_aksi,
+            'tanggal' => $log->created_at ? $log->created_at->format('Y-m-d H:i') : '-',
+            'deskripsi' => $log->deskripsi,
+            'nama_lengkap' => $profile?->nama_lengkap ?? $log->aktor?->username ?? 'Tamu / Sistem',
+            'username' => $log->aktor?->username,
+            'role' => $log->aktor?->role ?? 'sistem',
+        ];
     }
 }

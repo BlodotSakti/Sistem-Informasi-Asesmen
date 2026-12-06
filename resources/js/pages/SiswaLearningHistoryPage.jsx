@@ -3,6 +3,7 @@ import DashboardLayout from '../components/layout/DashboardLayout';
 import StatCard from '../components/ui/StatCard';
 import FilterSelect from '../components/ui/FilterSelect';
 import { apiFetch } from '../lib/api';
+import { hasActiveSession } from '../lib/session';
 import { formatDateLabel } from '../lib/date';
 import { siswaNavigation } from './siswa/siswaNavigation';
 
@@ -37,7 +38,7 @@ export default function SiswaLearningHistoryPage({ session, onLogout }) {
             }
         };
 
-        if (session?.token) {
+        if (hasActiveSession(session)) {
             loadHistory();
         }
 

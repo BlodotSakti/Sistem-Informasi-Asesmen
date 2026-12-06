@@ -2,6 +2,7 @@ import React, { useState, useEffect } from 'react';
 import DashboardLayout from '../components/layout/DashboardLayout';
 import { guruNavigation } from './guru/guruNavigation';
 import StatCard from '../components/ui/StatCard';
+import { hasActiveSession } from '../lib/session';
 
 function apiBase(path) {
     return `${window.location.origin}${path}`;
@@ -19,9 +20,11 @@ export default function GuruSiswaPage({ session, onLogout }) {
         const loadData = async () => {
             try {
                 const response = await fetch(apiBase('/api/guru/workspace-data'), {
+                    credentials: 'same-origin',
                     headers: {
                         Accept: 'application/json',
-                        Authorization: `Bearer ${session.token}`,
+                        'X-Requested-With': 'XMLHttpRequest',
+                        ...(session?.token ? { Authorization: `Bearer ${session.token}` } : {}),
                     },
                 });
 
@@ -46,7 +49,7 @@ export default function GuruSiswaPage({ session, onLogout }) {
             }
         };
 
-        if (session?.token) {
+        if (hasActiveSession(session)) {
             loadData();
         }
 
