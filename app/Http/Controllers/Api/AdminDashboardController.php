@@ -57,28 +57,66 @@ class AdminDashboardController extends Controller
             'kelas_per_semester' => [],
         ];
 
+        // Helper ordering untuk tingkat SMA (X -> XI -> XII -> Lainnya)
+        $tingkatRank = static function (?string $tingkat): int {
+            return match (strtoupper(trim((string) $tingkat))) {
+                'X' => 1,
+                'XI' => 2,
+                'XII' => 3,
+                default => 99,
+            };
+        };
+
+        $sortClassesNaturally = static function ($classes) use ($tingkatRank) {
+            return $classes->sort(function ($a, $b) use ($tingkatRank) {
+                $partsA = explode(' ', trim((string) $a->nama_kelas));
+                $partsB = explode(' ', trim((string) $b->nama_kelas));
+                $rankCmp = $tingkatRank($partsA[0] ?? '') <=> $tingkatRank($partsB[0] ?? '');
+                if ($rankCmp !== 0) {
+                    return $rankCmp;
+                }
+                return strnatcasecmp((string) $a->nama_kelas, (string) $b->nama_kelas);
+            })->values();
+        };
+
         // 1. & 2. Siswa per Kelas & Siswa per Tingkat (grouped by tahun_ajaran)
         $kelas = Kelas::withCount('kelasSiswa')->get();
-        $chartData['siswa_per_kelas'] = $kelas->groupBy('tahun_ajaran')->map(function($classes) {
-            return $classes->map(function($c) {
-                return ['name' => $c->nama_kelas, 'value' => $c->kelas_siswa_count];
+        $chartData['siswa_per_kelas'] = $kelas->groupBy('tahun_ajaran')->map(function ($classes) use ($sortClassesNaturally) {
+            return $sortClassesNaturally($classes)->map(function ($c) {
+                return [
+                    'point_key' => 'kelas_' . $c->id_kelas,
+                    'id_kelas' => (int) $c->id_kelas,
+                    'name' => $c->nama_kelas,
+                    'tahun_ajaran' => $c->tahun_ajaran,
+                    'value' => (int) $c->kelas_siswa_count,
+                ];
             })->values();
         })->toArray();
 
-        $chartData['siswa_per_tingkat'] = $kelas->groupBy('tahun_ajaran')->map(function($classes) {
+        $chartData['siswa_per_tingkat'] = $kelas->groupBy('tahun_ajaran')->map(function ($classes) use ($tingkatRank) {
             $tingkatMap = [];
             foreach ($classes as $c) {
                 // Asumsi: Tingkat adalah kata pertama dari nama kelas (misal: "X IPA 1" -> "X")
-                $parts = explode(' ', trim($c->nama_kelas));
-                $tingkat = count($parts) > 0 ? $parts[0] : 'Lainnya';
-                if (!isset($tingkatMap[$tingkat])) $tingkatMap[$tingkat] = 0;
-                $tingkatMap[$tingkat] += $c->kelas_siswa_count;
+                $parts = explode(' ', trim((string) $c->nama_kelas));
+                $tingkat = !empty($parts[0]) ? strtoupper($parts[0]) : 'Lainnya';
+                if (!isset($tingkatMap[$tingkat])) {
+                    $tingkatMap[$tingkat] = 0;
+                }
+                $tingkatMap[$tingkat] += (int) $c->kelas_siswa_count;
             }
             $result = [];
             foreach ($tingkatMap as $tingkat => $count) {
-                $result[] = ['name' => "Kelas $tingkat", 'value' => $count];
+                $result[] = [
+                    'point_key' => 'tingkat_' . $tingkat,
+                    'tingkat' => $tingkat,
+                    'name' => "Kelas {$tingkat}",
+                    'value' => (int) $count,
+                ];
             }
-            return collect($result)->sortBy('name')->values()->toArray();
+            return collect($result)
+                ->sort(fn ($a, $b) => ($tingkatRank($a['tingkat']) <=> $tingkatRank($b['tingkat'])) ?: strcmp($a['name'], $b['name']))
+                ->values()
+                ->toArray();
         })->toArray();
 
         // 3. Soal per Mapel (Global, not bound to tahun_ajaran)
@@ -86,16 +124,24 @@ class AdminDashboardController extends Controller
             ->select('id_mapel', DB::raw('count(*) as total'))
             ->groupBy('id_mapel')
             ->get()
-            ->map(function($s) {
-                $name = 'Tanpa Mapel';
-                if ($s->mataPelajaran) {
-                    $name = $s->mataPelajaran->nama_mapel . ' (' . $s->mataPelajaran->tingkat . ')';
-                }
+            ->map(function ($s) {
+                $namaMapel = $s->mataPelajaran?->nama_mapel ?? 'Tanpa Mapel';
+                $tingkat = $s->mataPelajaran?->tingkat;
+                $name = $s->mataPelajaran
+                    ? ($tingkat ? "{$namaMapel} ({$tingkat})" : $namaMapel)
+                    : 'Tanpa Mapel';
+
                 return [
+                    'point_key' => 'mapel_' . ($s->id_mapel ?? 'none'),
                     'name' => $name,
-                    'value' => $s->total
+                    'nama_mapel' => $namaMapel,
+                    'tingkat' => $tingkat,
+                    'value' => (int) $s->total,
                 ];
-            })->sortBy('name')->values()->toArray();
+            })
+            ->sort(fn ($a, $b) => strnatcasecmp($a['name'], $b['name']))
+            ->values()
+            ->toArray();
 
         // 4. Soal per Tingkat Kelas (Global)
         $chartData['soal_per_tingkat_kelas'] = DB::table('bank_soal')
@@ -103,30 +149,72 @@ class AdminDashboardController extends Controller
             ->select('mata_pelajaran.tingkat', DB::raw('count(*) as total'))
             ->groupBy('mata_pelajaran.tingkat')
             ->get()
-            ->map(function($item) {
-                return ['name' => "Tingkat " . $item->tingkat, 'value' => $item->total];
-            })->sortBy('name')->values()->toArray();
+            ->map(function ($item) {
+                return [
+                    'point_key' => 'soal_tingkat_' . ($item->tingkat ?? 'other'),
+                    'tingkat' => $item->tingkat,
+                    'name' => 'Tingkat ' . $item->tingkat,
+                    'value' => (int) $item->total,
+                ];
+            })
+            ->sort(fn ($a, $b) => ($tingkatRank($a['tingkat']) <=> $tingkatRank($b['tingkat'])) ?: strcmp($a['name'], $b['name']))
+            ->values()
+            ->toArray();
 
-        // 5. Soal per Level Kognitif (Global)
+        // 5. Soal per Level Kognitif (Global, urutan C1..C6 lalu lainnya)
+        $bloomOrder = ['C1' => 1, 'C2' => 2, 'C3' => 3, 'C4' => 4, 'C5' => 5, 'C6' => 6];
+        $bloomDescriptions = [
+            'C1' => 'Mengingat',
+            'C2' => 'Memahami',
+            'C3' => 'Menerapkan',
+            'C4' => 'Menganalisis',
+            'C5' => 'Mengevaluasi',
+            'C6' => 'Mencipta',
+        ];
         $chartData['soal_per_level_kognitif'] = \App\Models\BankSoal::select('level_kognitif', DB::raw('count(*) as total'))
             ->groupBy('level_kognitif')
             ->get()
-            ->map(function($item) {
-                return ['name' => $item->level_kognitif ?? 'N/A', 'value' => $item->total];
-            })->sortBy('name')->values()->toArray();
+            ->map(function ($item) use ($bloomDescriptions) {
+                $code = $item->level_kognitif ?: 'N/A';
+                $desc = $bloomDescriptions[$code] ?? null;
+                return [
+                    'point_key' => 'kognitif_' . $code,
+                    'name' => $code,
+                    'label' => $desc ? "{$code} — {$desc}" : $code,
+                    'description' => $desc,
+                    'value' => (int) $item->total,
+                ];
+            })
+            ->sort(fn ($a, $b) => (($bloomOrder[$a['name']] ?? 99) <=> ($bloomOrder[$b['name']] ?? 99)) ?: strcmp($a['name'], $b['name']))
+            ->values()
+            ->toArray();
 
         // 6. Kelas per Semester (Global history)
         $chartData['kelas_per_semester'] = Kelas::select('tahun_ajaran', DB::raw('count(*) as total'))
             ->groupBy('tahun_ajaran')
             ->get()
-            ->map(function($item) {
-                return ['name' => $item->tahun_ajaran ?? 'N/A', 'value' => $item->total];
-            })->sortBy('name')->values()->toArray();
+            ->map(function ($item) {
+                $ta = $item->tahun_ajaran ?: 'N/A';
+                return [
+                    'point_key' => 'sem_' . md5($ta),
+                    'name' => $ta,
+                    'value' => (int) $item->total,
+                ];
+            })
+            ->sort(fn ($a, $b) => strnatcasecmp($a['name'], $b['name']))
+            ->values()
+            ->toArray();
 
-        // Options for filter
-        $tahunAjaranOptions = TahunAjaran::orderBy('created_at', 'desc')->get()->map(function($t) {
-            return $t->nama_tahun_ajaran . ' - Semester ' . ucfirst($t->semester);
-        })->toArray();
+        // Options for filter (gabungkan TahunAjaran master + periode yang ada di tabel kelas)
+        $tahunAjaranOptions = TahunAjaran::orderBy('created_at', 'desc')
+            ->get()
+            ->toBase()
+            ->map(fn ($t) => $t->nama_tahun_ajaran . ' - Semester ' . ucfirst($t->semester))
+            ->merge($kelas->pluck('tahun_ajaran'))
+            ->filter()
+            ->unique()
+            ->values()
+            ->toArray();
 
         return response()->json([
             'summary' => [

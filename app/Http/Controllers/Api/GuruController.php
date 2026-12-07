@@ -1419,20 +1419,25 @@ class GuruController extends Controller
             $this->scopeGuruSesiAsesmen($q, $guruId);
         })->pluck('id_sesi');
 
+        $tahunBerjalan = (int) date('Y');
         $ujianPerBulanRaw = SesiAsesmen::query()
             ->whereIn('id_sesi', $sesiIds)
             ->whereNotNull('waktu_mulai')
-            ->whereYear('waktu_mulai', date('Y'))
+            ->whereYear('waktu_mulai', $tahunBerjalan)
             ->selectRaw(DB::getDefaultConnection() === 'sqlite' || DB::connection()->getDriverName() === 'sqlite' ? "CAST(strftime('%m', waktu_mulai) AS INTEGER) as bulan, COUNT(*) as total" : 'MONTH(waktu_mulai) as bulan, COUNT(*) as total')
             ->groupBy('bulan')
             ->pluck('total', 'bulan')
             ->toArray();
         $ujianPerBulan = [];
         $months = ['Januari', 'Februari', 'Maret', 'April', 'Mei', 'Juni', 'Juli', 'Agustus', 'September', 'Oktober', 'November', 'Desember'];
+        $shortMonths = ['Jan', 'Feb', 'Mar', 'Apr', 'Mei', 'Jun', 'Jul', 'Agu', 'Sep', 'Okt', 'Nov', 'Des'];
         for ($i = 1; $i <= 12; $i++) {
             $ujianPerBulan[] = [
+                'point_key' => 'bulan_' . $i,
                 'name' => $months[$i - 1],
-                'value' => $ujianPerBulanRaw[$i] ?? 0
+                'short_name' => $shortMonths[$i - 1],
+                'tahun' => $tahunBerjalan,
+                'value' => (int) ($ujianPerBulanRaw[$i] ?? 0),
             ];
         }
 
@@ -1440,41 +1445,71 @@ class GuruController extends Controller
             ->join('sesi_asesmen', 'analisis_diagnostik.id_sesi', '=', 'sesi_asesmen.id_sesi')
             ->join('kelas', 'sesi_asesmen.id_kelas', '=', 'kelas.id_kelas')
             ->whereIn('sesi_asesmen.id_sesi', $sesiIds)
-            ->selectRaw('kelas.nama_kelas, AVG(analisis_diagnostik.skor_total) as rata_rata')
-            ->groupBy('kelas.nama_kelas')
-            ->pluck('rata_rata', 'kelas.nama_kelas');
-            
-        $rataRataPerKelas = [];
-        foreach ($rataRataPerKelasRaw as $kelas => $rata) {
-            $rataRataPerKelas[] = ['name' => $kelas, 'value' => round((float)$rata, 2)];
-        }
+            ->selectRaw('kelas.id_kelas, kelas.nama_kelas, kelas.tahun_ajaran, AVG(analisis_diagnostik.skor_total) as rata_rata, COUNT(analisis_diagnostik.id_analisis) as total_analisis')
+            ->groupBy('kelas.id_kelas', 'kelas.nama_kelas', 'kelas.tahun_ajaran')
+            ->orderByDesc('kelas.tahun_ajaran')
+            ->orderBy('kelas.nama_kelas')
+            ->get();
+
+        $rataRataPerKelas = $rataRataPerKelasRaw->map(function ($row): array {
+            return [
+                'point_key' => 'kelas_' . $row->id_kelas,
+                'id_kelas' => (int) $row->id_kelas,
+                'name' => $row->nama_kelas,
+                'tahun_ajaran' => $row->tahun_ajaran,
+                'jumlah_data' => (int) $row->total_analisis,
+                'value' => round((float) $row->rata_rata, 2),
+            ];
+        })->values()->all();
 
         $kognitifSoalRaw = BankSoal::query()
             ->where('created_by', $request->user()->id_pengguna)
             ->selectRaw('level_kognitif, COUNT(*) as total')
             ->groupBy('level_kognitif')
             ->pluck('total', 'level_kognitif');
-            
-        $kognitifSoal = collect(['C1', 'C2', 'C3', 'C4', 'C5', 'C6'])->map(function($c) use ($kognitifSoalRaw) {
-            return ['name' => $c, 'value' => $kognitifSoalRaw[$c] ?? 0];
-        })->filter(fn($v) => $v['value'] > 0)->values()->toArray();
+
+        $bloomDescriptions = [
+            'C1' => 'Mengingat',
+            'C2' => 'Memahami',
+            'C3' => 'Menerapkan',
+            'C4' => 'Menganalisis',
+            'C5' => 'Mengevaluasi',
+            'C6' => 'Mencipta',
+        ];
+
+        $kognitifSoal = collect(['C1', 'C2', 'C3', 'C4', 'C5', 'C6'])->map(function ($c) use ($kognitifSoalRaw, $bloomDescriptions) {
+            return [
+                'name' => $c,
+                'label' => $c . ' — ' . ($bloomDescriptions[$c] ?? $c),
+                'description' => $bloomDescriptions[$c] ?? null,
+                'value' => (int) ($kognitifSoalRaw[$c] ?? 0),
+            ];
+        })->filter(fn ($v) => $v['value'] > 0)->values()->toArray();
 
         $siswaPerKelasRaw = Kelas::query()
             ->whereIn('id_kelas', $kelasIds)
-            ->withCount(['kelasSiswa as total_siswa' => function($q) {
+            ->withCount(['kelasSiswa as total_siswa' => function ($q) {
                 $q->where('kelas_siswa.is_aktif', true);
             }])
+            ->orderByDesc('tahun_ajaran')
+            ->orderBy('nama_kelas')
             ->get();
-            
-        $siswaPerKelas = $siswaPerKelasRaw->map(function($k) {
-            return ['name' => $k->nama_kelas, 'value' => $k->total_siswa];
-        })->toArray();
+
+        $siswaPerKelas = $siswaPerKelasRaw->map(function ($k): array {
+            return [
+                'point_key' => 'kelas_' . $k->id_kelas,
+                'id_kelas' => (int) $k->id_kelas,
+                'name' => $k->nama_kelas,
+                'tahun_ajaran' => $k->tahun_ajaran,
+                'value' => (int) $k->total_siswa,
+            ];
+        })->values()->toArray();
 
         $apresiasiRaw = Apresiasi::query()->where('id_guru', $guruId)->count();
         $catatanRaw = CatatanPrivat::query()->where('id_guru', $guruId)->count();
         $apresiasi = [
-            ['name' => 'Lencana/Apresiasi', 'value' => $apresiasiRaw],
-            ['name' => 'Catatan Pribadi', 'value' => $catatanRaw],
+            ['name' => 'Lencana / Apresiasi', 'value' => (int) $apresiasiRaw],
+            ['name' => 'Catatan Pribadi', 'value' => (int) $catatanRaw],
         ];
 
         return response()->json([
@@ -1512,40 +1547,116 @@ class GuruController extends Controller
         $guruId = $request->user()->guru->id_guru;
         $id_kelas = $request->query('id_kelas');
         $id_siswa = $request->query('id_siswa');
-        
-        // 1. Tren Nilai Individu (jika id_siswa & id_kelas ada)
-        $trenNilai = [];
-        if ($id_siswa && $id_kelas) {
-            $analisisSiswa = AnalisisDiagnostik::query()
-                ->join('sesi_asesmen', 'analisis_diagnostik.id_sesi', '=', 'sesi_asesmen.id_sesi')
-                ->join('mata_pelajaran', 'sesi_asesmen.id_mapel', '=', 'mata_pelajaran.id_mapel')
-                ->where('analisis_diagnostik.id_siswa', $id_siswa)
-                ->where('sesi_asesmen.id_kelas', $id_kelas)
-                ->where(function ($q) use ($guruId) {
-                    $this->scopeGuruSesiAsesmen($q, $guruId);
-                })
-                ->orderBy('sesi_asesmen.waktu_mulai', 'asc')
-                ->get([
-                    'analisis_diagnostik.skor_total', 
-                    'sesi_asesmen.jenis_asesmen',
-                    'mata_pelajaran.nama_mapel',
-                    'sesi_asesmen.waktu_mulai'
-                ]);
+        $scope = $request->query('scope') === 'semua' ? 'semua' : 'kelas';
 
-            foreach ($analisisSiswa as $js) {
-                $trenNilai[] = [
-                    'name' => date('d/m/y', strtotime($js->waktu_mulai)) . ' - ' . $js->nama_mapel,
-                    'value' => (float) $js->skor_total,
-                    'full_name' => ucfirst($js->jenis_asesmen)
-                ];
+        // 1. Tren Nilai Individu (mendukung cakupan per kelas saat ini atau lintas kelas X-XII)
+        $trenNilai = [];
+        $riwayatKelasSiswa = [];
+        $diagnostikSiswa = null;
+
+        if ($id_siswa) {
+            $guruKelasIds = Kelas::where('id_guru_wali', $guruId)
+                ->pluck('id_kelas')
+                ->merge(PenugasanPembelajaran::where('id_guru', $guruId)->pluck('id_kelas'))
+                ->unique()
+                ->values();
+
+            $hasStudentAccess = $guruKelasIds->isNotEmpty()
+                && KelasSiswa::where('id_siswa', $id_siswa)
+                    ->whereIn('id_kelas', $guruKelasIds)
+                    ->exists();
+
+            if ($hasStudentAccess) {
+                $riwayatKelasSiswa = KelasSiswa::query()
+                    ->with('kelas')
+                    ->where('id_siswa', $id_siswa)
+                    ->orderBy('tahun_ajaran', 'asc')
+                    ->orderBy('tanggal_masuk', 'asc')
+                    ->orderBy('id_kelas_siswa', 'asc')
+                    ->get()
+                    ->map(fn (KelasSiswa $ks): array => [
+                        'id_kelas' => $ks->id_kelas,
+                        'nama_kelas' => $ks->kelas?->nama_kelas,
+                        'tahun_ajaran' => $ks->tahun_ajaran ?: $ks->kelas?->tahun_ajaran,
+                        'is_aktif' => (bool) $ks->is_aktif,
+                    ])
+                    ->values()
+                    ->all();
+
+                if ($scope === 'semua' || $id_kelas) {
+                    $trenQuery = AnalisisDiagnostik::query()
+                        ->join('sesi_asesmen', 'analisis_diagnostik.id_sesi', '=', 'sesi_asesmen.id_sesi')
+                        ->join('mata_pelajaran', 'sesi_asesmen.id_mapel', '=', 'mata_pelajaran.id_mapel')
+                        ->join('kelas', 'sesi_asesmen.id_kelas', '=', 'kelas.id_kelas')
+                        ->where('analisis_diagnostik.id_siswa', $id_siswa);
+
+                    if ($scope === 'kelas') {
+                        $trenQuery->where('sesi_asesmen.id_kelas', $id_kelas)
+                            ->where(function ($q) use ($guruId) {
+                                $this->scopeGuruSesiAsesmen($q, $guruId);
+                            });
+                    }
+
+                    $analisisSiswa = $trenQuery
+                        ->orderBy('sesi_asesmen.waktu_mulai', 'asc')
+                        ->orderBy('analisis_diagnostik.tanggal_generate', 'asc')
+                        ->orderBy('analisis_diagnostik.id_analisis', 'asc')
+                        ->get([
+                            'analisis_diagnostik.id_analisis',
+                            'analisis_diagnostik.skor_total',
+                            'analisis_diagnostik.tanggal_generate',
+                            'sesi_asesmen.id_sesi',
+                            'sesi_asesmen.jenis_asesmen',
+                            'sesi_asesmen.tipe_soal',
+                            'mata_pelajaran.nama_mapel',
+                            'sesi_asesmen.waktu_mulai',
+                            'kelas.nama_kelas',
+                            'kelas.tahun_ajaran',
+                        ]);
+
+                    foreach ($analisisSiswa as $js) {
+                        $tanggalLabel = $js->waktu_mulai ? date('d/m/y', strtotime((string) $js->waktu_mulai)) : '-';
+                        $tanggalPendek = $js->waktu_mulai ? date('d/m', strtotime((string) $js->waktu_mulai)) : '-';
+                        $trenNilai[] = [
+                            'point_key' => 'analisis_' . $js->id_analisis,
+                            'id_analisis' => (int) $js->id_analisis,
+                            'id_sesi' => (int) $js->id_sesi,
+                            'name' => $scope === 'semua'
+                                ? trim(($js->nama_kelas ? "[{$js->nama_kelas}] " : '') . $tanggalLabel . ' - ' . $js->nama_mapel)
+                                : $tanggalLabel . ' - ' . $js->nama_mapel,
+                            'value' => round((float) $js->skor_total, 2),
+                            'full_name' => ucfirst((string) $js->jenis_asesmen),
+                            'tipe_soal' => $js->tipe_soal,
+                            'nama_kelas' => $js->nama_kelas,
+                            'tahun_ajaran' => $js->tahun_ajaran,
+                            'nama_mapel' => $js->nama_mapel,
+                            'tanggal' => $tanggalLabel,
+                            'tanggal_pendek' => $tanggalPendek,
+                        ];
+                    }
+                }
+
+                if ($scope === 'semua') {
+                    $diagnostikSiswa = AnalisisDiagnostik::query()
+                        ->with(['siswa', 'sesiAsesmen.mataPelajaran', 'sesiAsesmen.kelas'])
+                        ->where('id_siswa', $id_siswa)
+                        ->latest('tanggal_generate')
+                        ->limit(4)
+                        ->get()
+                        ->values()
+                        ->all();
+                }
             }
         }
 
         // 2. Ketuntasan Belajar per Kelas (semua Mapel yang diampu guru di kelas tersebut)
         $ketuntasan = [];
         if ($id_kelas) {
-            // Hitung total siswa aktif di kelas ini
-            $totalSiswa = \App\Models\KelasSiswa::where('id_kelas', $id_kelas)->where('is_aktif', true)->count();
+            // Ambil daftar siswa aktif di kelas ini agar perhitungan tuntas + remedial + belum mengerjakan selalu konsisten
+            $aktifSiswaIds = KelasSiswa::where('id_kelas', $id_kelas)
+                ->where('is_aktif', true)
+                ->pluck('id_siswa');
+            $totalSiswa = $aktifSiswaIds->count();
 
             // Dapatkan KKM untuk tiap penugasan di kelas ini
             $penugasan = PenugasanPembelajaran::query()
@@ -1558,16 +1669,18 @@ class GuruController extends Controller
             foreach ($penugasan as $p) {
                 $kkm = $p->nilai_kkm ?? 75; // Default 75
                 
-                // Ambil nilai terbaru tiap siswa untuk mapel ini di kelas ini
-                $nilaiSiswa = AnalisisDiagnostik::query()
-                    ->join('sesi_asesmen', 'analisis_diagnostik.id_sesi', '=', 'sesi_asesmen.id_sesi')
-                    ->where('sesi_asesmen.id_kelas', $id_kelas)
-                    ->where('sesi_asesmen.id_mapel', $p->id_mapel)
-                    ->select('analisis_diagnostik.id_siswa')
-                    // Mengambil rata-rata nilai per mapel untuk setiap siswa
-                    ->selectRaw('AVG(analisis_diagnostik.skor_total) as rata_rata')
-                    ->groupBy('analisis_diagnostik.id_siswa')
-                    ->get();
+                // Ambil rata-rata nilai tiap siswa aktif untuk mapel ini di kelas ini
+                $nilaiSiswa = $totalSiswa > 0
+                    ? AnalisisDiagnostik::query()
+                        ->join('sesi_asesmen', 'analisis_diagnostik.id_sesi', '=', 'sesi_asesmen.id_sesi')
+                        ->where('sesi_asesmen.id_kelas', $id_kelas)
+                        ->where('sesi_asesmen.id_mapel', $p->id_mapel)
+                        ->whereIn('analisis_diagnostik.id_siswa', $aktifSiswaIds)
+                        ->select('analisis_diagnostik.id_siswa')
+                        ->selectRaw('AVG(analisis_diagnostik.skor_total) as rata_rata')
+                        ->groupBy('analisis_diagnostik.id_siswa')
+                        ->get()
+                    : collect();
                     
                 $lulus = 0;
                 $remedial = 0;
@@ -1595,7 +1708,10 @@ class GuruController extends Controller
         }
 
         return response()->json([
+            'scope' => $scope,
             'tren_nilai' => $trenNilai,
+            'riwayat_kelas_siswa' => $riwayatKelasSiswa,
+            'diagnostik_siswa' => $diagnostikSiswa,
             'ketuntasan' => $ketuntasan
         ]);
     }

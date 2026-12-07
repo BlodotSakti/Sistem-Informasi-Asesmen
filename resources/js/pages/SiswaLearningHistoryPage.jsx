@@ -12,6 +12,7 @@ export default function SiswaLearningHistoryPage({ session, onLogout }) {
     const [loading, setLoading] = useState(true);
     const [error, setError] = useState('');
     const [search, setSearch] = useState('');
+    const [tahunAjaranFilter, setTahunAjaranFilter] = useState('');
     const [subjectFilter, setSubjectFilter] = useState('');
     const [statusFilter, setStatusFilter] = useState('');
 
@@ -48,12 +49,80 @@ export default function SiswaLearningHistoryPage({ session, onLogout }) {
     }, [session]);
 
     const rows = history?.data || [];
-    const subjects = history?.mata_pelajaran || [];
+    const rawSubjects = history?.mata_pelajaran || [];
+
+    const availableTahunAjaran = useMemo(() => {
+        const years = new Set((history?.tahun_ajaran_options || []).filter(Boolean));
+        rows.forEach((item) => {
+            if (item.tahun_ajaran) years.add(item.tahun_ajaran);
+        });
+        return Array.from(years).sort((a, b) => String(b).localeCompare(String(a)));
+    }, [history?.tahun_ajaran_options, rows]);
+
+    const yearScopedRows = useMemo(() => {
+        if (!tahunAjaranFilter) return rows;
+        return rows.filter((item) => item.tahun_ajaran === tahunAjaranFilter);
+    }, [rows, tahunAjaranFilter]);
+
+    const displayedTotalPertemuan = tahunAjaranFilter ? yearScopedRows.length : (history?.total_pertemuan ?? 0);
+
+    const displayedSummaryKehadiran = useMemo(() => {
+        if (!tahunAjaranFilter) {
+            return history?.summary_kehadiran || { hadir: 0, izin: 0, sakit: 0, alpa: 0 };
+        }
+        return {
+            hadir: yearScopedRows.filter((item) => item.status_kehadiran === 'hadir').length,
+            izin: yearScopedRows.filter((item) => item.status_kehadiran === 'izin').length,
+            sakit: yearScopedRows.filter((item) => item.status_kehadiran === 'sakit').length,
+            alpa: yearScopedRows.filter((item) => item.status_kehadiran === 'alpa').length,
+        };
+    }, [tahunAjaranFilter, history?.summary_kehadiran, yearScopedRows]);
+
+    const subjects = useMemo(() => {
+        if (!tahunAjaranFilter) return rawSubjects;
+
+        const grouped = new Map();
+        yearScopedRows.forEach((item) => {
+            const key = String(item.id_mapel);
+            if (!grouped.has(key)) {
+                grouped.set(key, {
+                    id_mapel: item.id_mapel,
+                    nama_mapel: item.nama_mapel,
+                    nama_lengkap: item.nama_lengkap ?? null,
+                    total_pertemuan: 0,
+                    pertemuan_terakhir: item.tanggal,
+                    topik_terakhir: item.materi_bahasan,
+                    hadir: 0,
+                    izin: 0,
+                    sakit: 0,
+                    alpa: 0,
+                    catatan_pribadi: 0,
+                    apresiasi: 0,
+                });
+            }
+            const entry = grouped.get(key);
+            entry.total_pertemuan += 1;
+            if (item.status_kehadiran === 'hadir') entry.hadir += 1;
+            if (item.status_kehadiran === 'izin') entry.izin += 1;
+            if (item.status_kehadiran === 'sakit') entry.sakit += 1;
+            if (item.status_kehadiran === 'alpa') entry.alpa += 1;
+            if (item.catatan_pribadi) entry.catatan_pribadi += 1;
+            if (item.apresiasi) entry.apresiasi += 1;
+        });
+
+        return Array.from(grouped.values());
+    }, [tahunAjaranFilter, rawSubjects, yearScopedRows]);
+
+    useEffect(() => {
+        if (subjectFilter && !subjects.some((item) => String(item.id_mapel) === String(subjectFilter))) {
+            setSubjectFilter('');
+        }
+    }, [subjectFilter, subjects]);
 
     const filteredRows = useMemo(() => {
         const query = search.trim().toLowerCase();
 
-        return rows.filter((item) => {
+        return yearScopedRows.filter((item) => {
             const matchSubject = subjectFilter === '' || String(item.id_mapel) === String(subjectFilter);
             const matchStatus = statusFilter === '' || item.status_kehadiran === statusFilter;
 
@@ -63,8 +132,9 @@ export default function SiswaLearningHistoryPage({ session, onLogout }) {
                 return true;
             }
 
-            return matchSubject && [
+            return [
                 item.nama_kelas,
+                item.tahun_ajaran,
                 item.nama_mapel,
                 item.materi_bahasan,
                 item.status_kehadiran,
@@ -80,7 +150,7 @@ export default function SiswaLearningHistoryPage({ session, onLogout }) {
                 .filter(Boolean)
                 .some((value) => String(value).toLowerCase().includes(query));
         });
-    }, [rows, search, subjectFilter]);
+    }, [yearScopedRows, search, subjectFilter, statusFilter]);
 
     const statusLabel = (value) => {
         if (value === 'hadir') return 'Hadir';
@@ -93,16 +163,34 @@ export default function SiswaLearningHistoryPage({ session, onLogout }) {
     return (
         <DashboardLayout title="Riwayat Pembelajaran" user={session?.user} navigation={siswaNavigation} onLogout={onLogout} profileHref="/siswa/profil">
             <div className="space-y-6">
-                <section className="overflow-hidden rounded-2xl sm:rounded-[2.5rem] border border-[#8A2332]/30 bg-gradient-to-br from-[#8A2332] via-primary to-secondary px-4 py-6 sm:px-8 sm:py-10 shadow-lg backdrop-blur-xl relative">
-                    <p className="text-xs uppercase tracking-[0.4em] text-accent font-bold">Riwayat BAP</p>
-                    <h3 className="mt-2 text-2xl sm:text-3xl font-semibold text-[#EEDCC8]">Jejak setiap pertemuan dan mata pelajaran</h3>
-                    <p className="mt-2 text-sm text-accent">Halaman ini menampilkan topik yang dipelajari, status kehadiran Anda, dan ringkasan per mata pelajaran.</p>
+                <section className="relative z-20 rounded-2xl sm:rounded-[2.5rem] border border-[#8A2332]/30 bg-gradient-to-br from-[#8A2332] via-primary to-secondary px-4 py-6 sm:px-8 sm:py-10 shadow-lg backdrop-blur-xl">
+                    <div className="flex flex-col gap-4 sm:flex-row sm:items-start sm:justify-between">
+                        <div>
+                            <p className="text-xs uppercase tracking-[0.4em] text-accent font-bold">Riwayat BAP</p>
+                            <h3 className="mt-2 text-2xl sm:text-3xl font-semibold text-[#EEDCC8]">Jejak setiap pertemuan dan mata pelajaran</h3>
+                            <p className="mt-2 text-sm text-accent">Halaman ini menampilkan topik yang dipelajari, status kehadiran Anda, dan ringkasan per mata pelajaran lintas tahun ajaran.</p>
+                        </div>
+                        <div className="shrink-0 self-start">
+                            <FilterSelect
+                                id="filter-tahun-ajaran-pembelajaran"
+                                value={tahunAjaranFilter}
+                                onChange={setTahunAjaranFilter}
+                                options={[
+                                    { value: '', label: 'Semua Tahun Ajaran' },
+                                    ...availableTahunAjaran.map((ta) => ({ value: ta, label: ta })),
+                                ]}
+                                placeholder="Semua Tahun Ajaran"
+                                icon="📅"
+                                align="right"
+                            />
+                        </div>
+                    </div>
 
                     <div className="mt-6 grid grid-cols-2 gap-3 sm:gap-4 xl:grid-cols-4">
                         <StatCard 
                             label="Total Pertemuan" 
-                            value={loading ? '...' : history?.total_pertemuan ?? 0} 
-                            description="Seluruh BAP yang relevan" 
+                            value={loading ? '...' : displayedTotalPertemuan} 
+                            description={tahunAjaranFilter ? `BAP tahun ajaran ${tahunAjaranFilter}` : 'Seluruh BAP yang relevan'} 
                             tone="blue" 
                             className="!bg-[#EEDCC8] !border-transparent" 
                             icon={
@@ -113,7 +201,7 @@ export default function SiswaLearningHistoryPage({ session, onLogout }) {
                         />
                         <StatCard 
                             label="Hadir" 
-                            value={loading ? '...' : history?.summary_kehadiran?.hadir ?? 0} 
+                            value={loading ? '...' : displayedSummaryKehadiran.hadir ?? 0} 
                             description="Pertemuan yang dihadiri" 
                             tone="emerald" 
                             className="!bg-[#EEDCC8] !border-transparent" 
@@ -125,7 +213,7 @@ export default function SiswaLearningHistoryPage({ session, onLogout }) {
                         />
                         <StatCard 
                             label="Izin/Sakit" 
-                            value={loading ? '...' : (history?.summary_kehadiran?.izin ?? 0) + (history?.summary_kehadiran?.sakit ?? 0)} 
+                            value={loading ? '...' : (displayedSummaryKehadiran.izin ?? 0) + (displayedSummaryKehadiran.sakit ?? 0)} 
                             description="Absensi yang tercatat" 
                             tone="amber" 
                             className="!bg-[#EEDCC8] !border-transparent" 
@@ -137,7 +225,7 @@ export default function SiswaLearningHistoryPage({ session, onLogout }) {
                         />
                         <StatCard 
                             label="Alpa" 
-                            value={loading ? '...' : history?.summary_kehadiran?.alpa ?? 0} 
+                            value={loading ? '...' : displayedSummaryKehadiran.alpa ?? 0} 
                             description="Ketidakhadiran" 
                             tone="rose" 
                             className="!bg-[#EEDCC8] !border-transparent" 
@@ -287,7 +375,12 @@ export default function SiswaLearningHistoryPage({ session, onLogout }) {
                                     {filteredRows.map((item) => (
                                         <tr key={item.id_berita_acara} className="align-top hover:bg-slate-50/70">
                                             <td className="px-4 py-3 text-slate-600">{formatDateLabel(item.tanggal || item.tanggal_raw)}</td>
-                                            <td className="px-4 py-3 font-semibold text-slate-900">{item.nama_kelas || '-'}</td>
+                                            <td className="px-4 py-3 font-semibold text-slate-900">
+                                                <div>{item.nama_kelas || '-'}</div>
+                                                {item.tahun_ajaran && (
+                                                    <div className="mt-0.5 text-[11px] font-medium text-slate-400">{item.tahun_ajaran}</div>
+                                                )}
+                                            </td>
                                             <td className="px-4 py-3 text-slate-600">{item.nama_lengkap || item.nama_mapel || '-'}</td>
                                             <td className="px-4 py-3 text-slate-600">{item.pertemuan_label || `Pertemuan ke-${item.pertemuan_ke}`}</td>
                                             <td className="px-4 py-3 text-slate-600">

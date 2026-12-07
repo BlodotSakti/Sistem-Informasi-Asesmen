@@ -265,13 +265,32 @@ class SiswaController extends Controller
         $barChartData = collect();
         if ($analisis->isNotEmpty()) {
             $barChartData = $analisis->groupBy('sesiAsesmen.id_mapel')->map(function ($group) {
+                $firstSesi = $group->first()->sesiAsesmen;
+                $mapel = $firstSesi?->mataPelajaran;
+                $namaMapel = $mapel?->nama_mapel ?? 'Umum';
+                $tingkat = $mapel?->tingkat;
+                $namaLengkap = $mapel?->nama_lengkap ?? $namaMapel;
+
                 return [
-                    'subject' => $group->first()->sesiAsesmen?->mataPelajaran?->nama_mapel ?? 'Umum',
-                    'A' => round($group->avg('skor_total'), 2),
+                    'id_mapel' => $firstSesi?->id_mapel,
+                    'subject' => $namaLengkap,
+                    'nama_mapel' => $namaMapel,
+                    'nama_lengkap' => $namaLengkap,
+                    'tingkat' => $tingkat,
+                    'A' => round((float) $group->avg('skor_total'), 2),
+                    'jumlah_ujian' => $group->count(),
                     'fullMark' => 100,
                 ];
-            })->values();
+            })->sortByDesc('A')->values();
         }
+
+        $periodeOptions = collect([$kelasAktif?->tahun_ajaran])
+            ->merge($riwayatKelas->pluck('tahun_ajaran'))
+            ->merge($analisis->pluck('sesiAsesmen.kelas.tahun_ajaran'))
+            ->filter()
+            ->unique()
+            ->sortDesc()
+            ->values();
 
         return response()->json([
             'profile' => [
@@ -304,19 +323,34 @@ class SiswaController extends Controller
                 'tugas_aktif' => $pastSessionCountActive, // Asumsi "Asesmen Selesai" juga dihitung untuk semester aktif
                 'apresiasi' => Apresiasi::query()->where('id_siswa', $idSiswa)->count(),
             ],
-            'trend_data' => $analisis->reverse()->values()->map(function (AnalisisDiagnostik $item): array {
-                return [
-                    'id_analisis' => $item->id_analisis,
-                    'value' => (float) $item->skor_total,
-                    'tanggal_raw' => $item->tanggal_generate,
-                    'label' => optional($item->tanggal_generate)?->format('d/m'),
-                    'tipe_soal' => $item->sesiAsesmen?->tipe_soal,
-                    'id_mapel' => $item->sesiAsesmen?->id_mapel,
-                    'nama_mapel' => $item->sesiAsesmen?->mataPelajaran?->nama_mapel,
-                    'periode' => $item->sesiAsesmen?->kelas?->tahun_ajaran,
-                ];
-            }),
-            'periode_options' => $riwayatKelas->pluck('tahun_ajaran')->unique()->values(),
+            'trend_data' => $analisis
+                ->sortBy(function (AnalisisDiagnostik $item): array {
+                    $waktu = $item->sesiAsesmen?->waktu_mulai ?? $item->tanggal_generate;
+                    $ts = $waktu ? $waktu->getTimestamp() : 0;
+                    $genTs = $item->tanggal_generate ? $item->tanggal_generate->getTimestamp() : 0;
+                    return [$ts, $genTs, (int) $item->id_analisis];
+                })
+                ->values()
+                ->map(function (AnalisisDiagnostik $item): array {
+                    $mapel = $item->sesiAsesmen?->mataPelajaran;
+                    $waktu = $item->sesiAsesmen?->waktu_mulai ?? $item->tanggal_generate;
+                    return [
+                        'id_analisis' => $item->id_analisis,
+                        'value' => round((float) $item->skor_total, 2),
+                        'tanggal_raw' => $waktu ?? $item->tanggal_generate,
+                        'tanggal' => optional($waktu)?->format('d/m/y'),
+                        'label' => optional($waktu)?->format('d/m'),
+                        'tipe_soal' => $item->sesiAsesmen?->tipe_soal,
+                        'jenis_asesmen' => $item->sesiAsesmen?->jenis_asesmen,
+                        'id_mapel' => $item->sesiAsesmen?->id_mapel,
+                        'nama_mapel' => $mapel?->nama_mapel,
+                        'nama_lengkap' => $mapel?->nama_lengkap ?? $mapel?->nama_mapel,
+                        'tingkat' => $mapel?->tingkat,
+                        'nama_kelas' => $item->sesiAsesmen?->kelas?->nama_kelas,
+                        'periode' => $item->sesiAsesmen?->kelas?->tahun_ajaran,
+                    ];
+                }),
+            'periode_options' => $periodeOptions,
             'highlight' => [
                 'latest_score' => $latestScore,
                 'badge' => $allBadges->first(),
@@ -449,6 +483,14 @@ class SiswaController extends Controller
             })
             ->values();
 
+        $tahunAjaranOptions = $kelasAssignments
+            ->map(fn ($assignment) => $assignment->tahun_ajaran ?: $assignment->kelas?->tahun_ajaran)
+            ->merge($beritaAcara->pluck('tahun_ajaran'))
+            ->filter()
+            ->unique()
+            ->sortDesc()
+            ->values();
+
         return response()->json([
             'total_pertemuan' => $beritaAcara->count(),
             'summary_kehadiran' => [
@@ -457,6 +499,7 @@ class SiswaController extends Controller
                 'sakit' => $beritaAcara->where('status_kehadiran', 'sakit')->count(),
                 'alpa' => $beritaAcara->where('status_kehadiran', 'alpa')->count(),
             ],
+            'tahun_ajaran_options' => $tahunAjaranOptions,
             'mata_pelajaran' => $subjectSummary,
             'data' => $beritaAcara,
         ]);
@@ -1063,13 +1106,14 @@ class SiswaController extends Controller
         try {
             $siswa = $request->user()?->siswa;
             if (!$siswa) {
-                return response()->json(['data' => []]);
+                return response()->json(['data' => [], 'tahun_ajaran_options' => []]);
             }
 
-            $kelasIds = $siswa->kelasRiwayat()->pluck('id_kelas');
+            $kelasRiwayat = $siswa->kelasRiwayat()->with('kelas')->get();
+            $kelasIds = $kelasRiwayat->pluck('id_kelas')->unique()->values();
 
             if ($kelasIds->isEmpty()) {
-                return response()->json(['data' => []]);
+                return response()->json(['data' => [], 'tahun_ajaran_options' => []]);
             }
 
             // Urutkan di PHP (bukan ORDER BY MySQL) agar tidak memicu "Out of sort memory"
@@ -1204,6 +1248,7 @@ class SiswaController extends Controller
                         'id_sesi' => $sesi->id_sesi,
                         'mata_pelajaran' => $sesi->mataPelajaran?->nama_mapel,
                         'kelas' => $sesi->kelas?->nama_kelas,
+                        'tahun_ajaran' => $sesi->kelas?->tahun_ajaran,
                         'tipe_soal' => $sesi->tipe_soal,
                         'jenis_asesmen' => $sesi->jenis_asesmen,
                         'waktu_mulai' => $sesi->waktu_mulai,
@@ -1223,7 +1268,18 @@ class SiswaController extends Controller
                     ];
                 });
 
-            return response()->json(['data' => $sessions->values()]);
+            $tahunAjaranOptions = $kelasRiwayat
+                ->map(fn ($ks) => $ks->tahun_ajaran ?: $ks->kelas?->tahun_ajaran)
+                ->merge($sessions->pluck('tahun_ajaran'))
+                ->filter()
+                ->unique()
+                ->sortDesc()
+                ->values();
+
+            return response()->json([
+                'data' => $sessions->values(),
+                'tahun_ajaran_options' => $tahunAjaranOptions,
+            ]);
         } catch (\Throwable $e) {
             \Illuminate\Support\Facades\Log::error('cbtHistory error: ' . $e->getMessage(), [
                 'trace' => $e->getTraceAsString(),
@@ -1233,6 +1289,7 @@ class SiswaController extends Controller
                     ? 'Gagal memuat riwayat CBT: ' . $e->getMessage()
                     : 'Gagal memuat riwayat CBT. Silakan coba lagi beberapa saat.',
                 'data' => [],
+                'tahun_ajaran_options' => [],
             ], 500);
         }
     }

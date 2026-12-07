@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from 'react';
 import DashboardLayout from '../components/layout/DashboardLayout';
 import StatCard from '../components/ui/StatCard';
+import FilterSelect from '../components/ui/FilterSelect';
 import AnalisisDiagnostikCard from '../components/ui/AnalisisDiagnostikCard';
 import ImageLightboxModal from '../components/ui/ImageLightboxModal';
 import CbtAudioPlayer from '../components/ui/CbtAudioPlayer';
@@ -11,6 +12,8 @@ import { PopupModal } from '../components/ui/ConfirmModal';
 
 export default function SiswaCbtHistoryPage({ session, onLogout }) {
     const [history, setHistory] = useState([]);
+    const [tahunAjaranOptions, setTahunAjaranOptions] = useState([]);
+    const [tahunAjaranFilter, setTahunAjaranFilter] = useState('');
     const [loading, setLoading] = useState(true);
     const [error, setError] = useState('');
     const [reviewData, setReviewData] = useState(null);
@@ -28,7 +31,10 @@ export default function SiswaCbtHistoryPage({ session, onLogout }) {
             try {
                 setLoading(true);
                 const data = await apiFetch('/api/siswa/cbt/riwayat', session);
-                if (mounted) setHistory(data?.data || []);
+                if (mounted) {
+                    setHistory(data?.data || []);
+                    setTahunAjaranOptions(data?.tahun_ajaran_options || []);
+                }
             } catch (err) {
                 if (mounted) setError(err.message || 'Gagal memuat riwayat CBT.');
             } finally {
@@ -51,26 +57,39 @@ export default function SiswaCbtHistoryPage({ session, onLogout }) {
         });
     }, [history]);
 
+    const availableTahunAjaran = useMemo(() => {
+        const years = new Set(tahunAjaranOptions.filter(Boolean));
+        validHistory.forEach((item) => {
+            if (item.tahun_ajaran) years.add(item.tahun_ajaran);
+        });
+        return Array.from(years).sort((a, b) => String(b).localeCompare(String(a)));
+    }, [tahunAjaranOptions, validHistory]);
+
+    const yearFilteredHistory = useMemo(() => {
+        if (!tahunAjaranFilter) return validHistory;
+        return validHistory.filter((item) => item.tahun_ajaran === tahunAjaranFilter);
+    }, [validHistory, tahunAjaranFilter]);
+
     const filteredHistory = useMemo(() => {
         const search = searchTerm.trim().toLowerCase();
-        if (!search) return validHistory;
-        return validHistory.filter((item) =>
-            [item.mata_pelajaran, item.kelas, item.jenis_asesmen, item.tipe_soal]
+        if (!search) return yearFilteredHistory;
+        return yearFilteredHistory.filter((item) =>
+            [item.mata_pelajaran, item.kelas, item.tahun_ajaran, item.jenis_asesmen, item.tipe_soal]
                 .filter(Boolean)
                 .some((v) => String(v).toLowerCase().includes(search))
         );
-    }, [searchTerm, validHistory]);
+    }, [searchTerm, yearFilteredHistory]);
 
     const stats = useMemo(() => {
-        if (validHistory.length === 0) return { total: 0, rataRata: 0, tertinggi: 0 };
+        if (yearFilteredHistory.length === 0) return { total: 0, rataRata: 0, tertinggi: 0 };
         
-        const scores = validHistory.map(h => h.total_bobot > 0 ? (h.total_skor / h.total_bobot) * 100 : 0);
+        const scores = yearFilteredHistory.map(h => h.total_bobot > 0 ? (h.total_skor / h.total_bobot) * 100 : 0);
         return {
-            total: validHistory.length,
+            total: yearFilteredHistory.length,
             rataRata: Number((scores.reduce((a, b) => a + b, 0) / scores.length).toFixed(2)),
             tertinggi: Number(Math.max(...scores).toFixed(2)),
         };
-    }, [validHistory]);
+    }, [yearFilteredHistory]);
 
     const openReview = async (idSesi) => {
         try {
@@ -154,10 +173,27 @@ export default function SiswaCbtHistoryPage({ session, onLogout }) {
 
                 {/* Table */}
                 <section className="rounded-3xl border border-border bg-white p-6 shadow-sm">
-                    <label className="mb-4 block space-y-2 text-sm font-medium text-slate-700">
-                        <span>Cari riwayat</span>
-                        <input value={searchTerm} onChange={(e) => setSearchTerm(e.target.value)} className="w-full rounded-2xl border border-slate-300 bg-white px-4 py-3 outline-none transition focus:border-slate-900" placeholder="Mapel, kelas, jenis..." />
-                    </label>
+                    <div className="mb-4 flex flex-col gap-3 sm:flex-row sm:items-end justify-between">
+                        <label className="block flex-1 space-y-2 text-sm font-medium text-slate-700">
+                            <span>Cari riwayat</span>
+                            <input value={searchTerm} onChange={(e) => setSearchTerm(e.target.value)} className="w-full rounded-2xl border border-slate-300 bg-white px-4 py-3 outline-none transition focus:border-slate-900" placeholder="Mapel, kelas, jenis..." />
+                        </label>
+                        <div className="space-y-2">
+                            <span className="block text-sm font-medium text-slate-700">Tahun Ajaran</span>
+                            <FilterSelect
+                                id="filter-tahun-ajaran-cbt"
+                                value={tahunAjaranFilter}
+                                onChange={setTahunAjaranFilter}
+                                options={[
+                                    { value: '', label: 'Semua Tahun Ajaran' },
+                                    ...availableTahunAjaran.map((ta) => ({ value: ta, label: ta })),
+                                ]}
+                                placeholder="Semua Tahun Ajaran"
+                                icon="📅"
+                                align="right"
+                            />
+                        </div>
+                    </div>
                     <p className="text-[11px] sm:text-xs text-slate-500 mb-2 italic flex items-center">
                         <svg className="w-3 h-3 mr-1" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M8 7h12m0 0l-4-4m4 4l-4 4m0 6H4m0 0l4 4m-4-4l4-4"></path></svg>
                         Geser tabel ke kanan/kiri untuk melihat detail selengkapnya
@@ -196,7 +232,12 @@ export default function SiswaCbtHistoryPage({ session, onLogout }) {
                                                     </span>
                                                 )}
                                             </td>
-                                            <td className="px-4 py-3 text-slate-600">{item.kelas || '-'}</td>
+                                            <td className="px-4 py-3 text-slate-600">
+                                                <div>{item.kelas || '-'}</div>
+                                                {item.tahun_ajaran && (
+                                                    <div className="mt-0.5 text-[11px] font-medium text-slate-400">{item.tahun_ajaran}</div>
+                                                )}
+                                            </td>
                                             <td className="px-4 py-3 text-slate-600">{item.tipe_soal || '-'}</td>
                                             <td className="px-4 py-3 text-slate-600 capitalize">{item.jenis_asesmen}</td>
                                             <td className="px-4 py-3 text-slate-600">{item.jumlah_dijawab}/{item.jumlah_soal}</td>

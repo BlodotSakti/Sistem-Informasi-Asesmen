@@ -1,18 +1,105 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef, useMemo } from 'react';
 import DashboardLayout from '../components/layout/DashboardLayout';
 import { guruNavigation } from './guru/guruNavigation';
 import useGuruWorkspace from '../hooks/useGuruWorkspace';
 import { apiFetch } from '../lib/api';
-import { LineChart, Line, BarChart, Bar, XAxis, YAxis, CartesianGrid, Tooltip, Legend, ResponsiveContainer } from 'recharts';
+import {
+    AreaChart,
+    Area,
+    BarChart,
+    Bar,
+    XAxis,
+    YAxis,
+    CartesianGrid,
+    Tooltip,
+    Legend,
+    ResponsiveContainer,
+} from 'recharts';
 import { PopupModal } from '../components/ui/ConfirmModal';
 
+function truncateLabel(text, maxLength = 13) {
+    if (!text) return '';
+    const str = String(text).trim();
+    if (str.length <= maxLength) return str;
+    return `${str.slice(0, maxLength - 1)}…`;
+}
+
+function CustomTrenXAxisTick({ x, y, payload, pointMap, showClass }) {
+    const point = pointMap?.get(payload?.value);
+    const primaryLine = point?.tanggal || truncateLabel(payload?.value, 12);
+    const secondaryLine = point?.nama_mapel ? truncateLabel(point.nama_mapel, 13) : '';
+    const classLine = showClass && point?.nama_kelas ? truncateLabel(point.nama_kelas, 14) : '';
+
+    return (
+        <g transform={`translate(${x},${y})`}>
+            <text x={0} y={0} textAnchor="middle" fill="#334155" fontSize={11} fontWeight={700}>
+                <tspan x={0} dy={14}>{primaryLine}</tspan>
+                {secondaryLine && (
+                    <tspan x={0} dy={14} fill="#64748b" fontSize={10} fontWeight={600}>
+                        {secondaryLine}
+                    </tspan>
+                )}
+                {classLine && (
+                    <tspan x={0} dy={13} fill="#1E3A5F" fontSize={9.5} fontWeight={700}>
+                        {classLine}
+                    </tspan>
+                )}
+            </text>
+        </g>
+    );
+}
+
+function CustomTrenTooltip({ active, payload }) {
+    if (!active || !payload || payload.length === 0) {
+        return null;
+    }
+
+    const point = payload[0]?.payload || {};
+    const score = Number(point.value ?? payload[0]?.value ?? 0);
+    const scoreBadgeClass =
+        score >= 80
+            ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
+            : score >= 60
+                ? 'bg-amber-50 text-amber-700 border-amber-200'
+                : 'bg-rose-50 text-rose-700 border-rose-200';
+
+    const assessmentMeta = [point.full_name, point.tipe_soal].filter(Boolean).join(' • ');
+    const classMeta = [point.nama_kelas, point.tahun_ajaran].filter(Boolean).join(' • ');
+
+    return (
+        <div className="max-w-[240px] rounded-2xl border border-slate-200/80 bg-white/95 p-3.5 shadow-xl backdrop-blur-md">
+            <div className="flex items-center justify-between gap-2">
+                <span className="text-[11px] font-bold uppercase tracking-wider text-slate-400">
+                    {point.tanggal || '-'}
+                </span>
+                <span className={`rounded-lg border px-2 py-0.5 text-xs font-extrabold ${scoreBadgeClass}`}>
+                    {score} Pts
+                </span>
+            </div>
+            <p className="mt-1.5 text-sm font-extrabold text-slate-900 leading-snug">
+                {point.nama_mapel || point.name || 'Asesmen'}
+            </p>
+            {assessmentMeta && (
+                <p className="mt-0.5 text-xs font-semibold text-slate-600">{assessmentMeta}</p>
+            )}
+            {classMeta && (
+                <p className="mt-1.5 border-t border-slate-100 pt-1.5 text-[11px] font-medium text-slate-500">
+                    {classMeta}
+                </p>
+            )}
+        </div>
+    );
+}
+
 export default function GuruAnalitikPage({ session, onLogout }) {
-    const { workspace, diagnostics, loading: wsLoading, error: wsError } = useGuruWorkspace(session);
+    const { workspace, diagnostics, loading: wsLoading, error: wsError, reloadWorkspace } = useGuruWorkspace(session);
     
     const [selectedKelas, setSelectedKelas] = useState('');
     const [selectedSiswa, setSelectedSiswa] = useState('');
+    const [trenScope, setTrenScope] = useState('kelas');
     const [kelasOpen, setKelasOpen] = useState(false);
     const [siswaOpen, setSiswaOpen] = useState(false);
+    const requestIdRef = useRef(0);
     
     const [analyticsData, setAnalyticsData] = useState(null);
     const [analyticsLoading, setAnalyticsLoading] = useState(false);
@@ -24,26 +111,32 @@ export default function GuruAnalitikPage({ session, onLogout }) {
 
     useEffect(() => {
         if (selectedKelas) {
-            fetchAnalytics(selectedKelas, selectedSiswa);
+            fetchAnalytics(selectedKelas, selectedSiswa, trenScope);
         } else {
+            requestIdRef.current += 1;
             setAnalyticsData(null);
         }
-    }, [selectedKelas, selectedSiswa]);
+    }, [selectedKelas, selectedSiswa, trenScope]);
 
-    const fetchAnalytics = async (id_kelas, id_siswa) => {
+    const fetchAnalytics = async (id_kelas, id_siswa, scope = 'kelas') => {
+        const requestId = ++requestIdRef.current;
         setAnalyticsLoading(true);
         try {
             let url = `/api/guru/analitik?id_kelas=${id_kelas}`;
             if (id_siswa) {
-                url += `&id_siswa=${id_siswa}`;
+                url += `&id_siswa=${id_siswa}&scope=${encodeURIComponent(scope)}`;
             }
             
             const res = await apiFetch(url, session);
-            setAnalyticsData(res);
+            if (requestId === requestIdRef.current) {
+                setAnalyticsData(res);
+            }
         } catch (err) {
             console.error('Failed to fetch analytics', err);
         } finally {
-            setAnalyticsLoading(false);
+            if (requestId === requestIdRef.current) {
+                setAnalyticsLoading(false);
+            }
         }
     };
 
@@ -54,8 +147,9 @@ export default function GuruAnalitikPage({ session, onLogout }) {
                 body: JSON.stringify({ nilai_kkm: kkmValue })
             });
             setIsEditingKkm(null);
-            // Refresh analytics to reflect new KKM
-            fetchAnalytics(selectedKelas, selectedSiswa);
+            // Refresh workspace & analytics to reflect new KKM immediately
+            reloadWorkspace?.();
+            fetchAnalytics(selectedKelas, selectedSiswa, trenScope);
         } catch (err) {
             setPopup({
                 title: 'Gagal Memperbarui KKM',
@@ -70,6 +164,48 @@ export default function GuruAnalitikPage({ session, onLogout }) {
         : [];
 
     const currentPenugasan = workspace?.teaching_assignments?.filter(p => String(p.id_kelas) === String(selectedKelas)) || [];
+    const selectedStudentName = students.find(s => String(s.id_siswa) === String(selectedSiswa))?.nama_lengkap;
+    const riwayatKelasSiswa = analyticsData?.riwayat_kelas_siswa || [];
+    const displayedDiagnostics = (selectedSiswa && trenScope === 'semua' && Array.isArray(analyticsData?.diagnostik_siswa))
+        ? analyticsData.diagnostik_siswa.slice(0, 4)
+        : (diagnostics?.data || [])
+            .filter(item => String(item.sesi_asesmen?.id_kelas) === String(selectedKelas) && (!selectedSiswa || String(item.id_siswa) === String(selectedSiswa)))
+            .slice(0, 4);
+
+    const trenChartData = useMemo(() => {
+        const raw = analyticsData?.tren_nilai || [];
+        return raw.map((item, idx) => ({
+            ...item,
+            pointKey: item.point_key || `point_${idx}`,
+            value: Number(item.value ?? 0),
+        }));
+    }, [analyticsData?.tren_nilai]);
+
+    const trenPointMap = useMemo(() => {
+        const map = new Map();
+        trenChartData.forEach((item) => {
+            map.set(item.pointKey, item);
+        });
+        return map;
+    }, [trenChartData]);
+
+    const trenStats = useMemo(() => {
+        if (trenChartData.length === 0) {
+            return null;
+        }
+        const values = trenChartData.map((d) => d.value);
+        const avg = values.reduce((acc, v) => acc + v, 0) / values.length;
+        return {
+            total: values.length,
+            rataRata: Number(avg.toFixed(1)),
+            tertinggi: Number(Math.max(...values).toFixed(1)),
+            terendah: Number(Math.min(...values).toFixed(1)),
+        };
+    }, [trenChartData]);
+
+    const trenChartMinWidth = Math.max(trenChartData.length * 112, 320);
+    const ketuntasanData = analyticsData?.ketuntasan || [];
+    const ketuntasanChartMinWidth = Math.max(ketuntasanData.length * 120, 320);
 
     const COLORS = ['#10B981', '#F43F5E']; // Lulus (Emerald), Remedial (Rose)
 
@@ -110,11 +246,11 @@ export default function GuruAnalitikPage({ session, onLogout }) {
                             {kelasOpen && (
                                 <div className="absolute left-0 right-0 top-full mt-2 z-50 rounded-2xl border border-slate-100 bg-white shadow-2xl overflow-hidden">
                                     <div className="p-1.5 max-h-60 overflow-y-auto custom-scrollbar">
-                                        <button onClick={() => { setSelectedKelas(''); setSelectedSiswa(''); setKelasOpen(false); }} className={`w-full text-left rounded-xl px-3 py-2.5 text-sm font-medium transition-colors ${!selectedKelas ? 'bg-primary/10 text-primary' : 'text-slate-700 hover:bg-slate-50'}`}>
+                                        <button onClick={() => { setSelectedKelas(''); setSelectedSiswa(''); setTrenScope('kelas'); setKelasOpen(false); }} className={`w-full text-left rounded-xl px-3 py-2.5 text-sm font-medium transition-colors ${!selectedKelas ? 'bg-primary/10 text-primary' : 'text-slate-700 hover:bg-slate-50'}`}>
                                             -- Pilih Kelas --
                                         </button>
                                         {workspace?.kelas_options?.map(k => (
-                                            <button key={k.id_kelas} onClick={() => { setSelectedKelas(k.id_kelas); setSelectedSiswa(''); setKelasOpen(false); }} className={`w-full text-left rounded-xl px-3 py-2.5 text-sm font-medium transition-colors ${selectedKelas == k.id_kelas ? 'bg-primary text-white' : 'text-slate-700 hover:bg-slate-50'}`}>
+                                            <button key={k.id_kelas} onClick={() => { setSelectedKelas(k.id_kelas); setSelectedSiswa(''); setTrenScope('kelas'); setKelasOpen(false); }} className={`w-full text-left rounded-xl px-3 py-2.5 text-sm font-medium transition-colors ${selectedKelas == k.id_kelas ? 'bg-primary text-white' : 'text-slate-700 hover:bg-slate-50'}`}>
                                                 {k.nama_kelas}
                                             </button>
                                         ))}
@@ -219,31 +355,149 @@ export default function GuruAnalitikPage({ session, onLogout }) {
                             {/* Tren Nilai (if student selected) */}
                             {selectedSiswa && (
                                 <section className="rounded-2xl sm:rounded-[2.5rem] border border-[#EEDCC8]/40 bg-gradient-to-tr from-white via-white to-[#EEDCC8]/20 p-5 sm:p-8 shadow-sm lg:col-span-2 flex flex-col min-w-0">
-                                    <div className="mb-6">
-                                        <h3 className="text-xl font-extrabold text-slate-900 tracking-tight">Tren Nilai Individu</h3>
-                                        <p className="text-sm text-slate-500 mt-1">Perkembangan nilai historis dari {students.find(s => s.id_siswa == selectedSiswa)?.nama_lengkap}.</p>
+                                    <div className="mb-4 flex flex-col gap-4 md:flex-row md:items-start md:justify-between">
+                                        <div>
+                                            <h3 className="text-xl font-extrabold text-slate-900 tracking-tight">Tren Nilai Individu</h3>
+                                            <p className="text-sm text-slate-500 mt-1">
+                                                {trenScope === 'semua'
+                                                    ? `Rekam jejak nilai longitudinal lintas kelas (X–XII) dari ${selectedStudentName || 'siswa'}.`
+                                                    : `Perkembangan nilai historis dari ${selectedStudentName || 'siswa'} pada kelas terpilih.`}
+                                            </p>
+                                        </div>
+                                        <div className="flex w-full sm:w-auto sm:inline-flex rounded-2xl border border-slate-200 bg-slate-100/80 p-1 self-start shrink-0" role="group" aria-label="Cakupan tren nilai">
+                                            <button
+                                                type="button"
+                                                onClick={() => setTrenScope('kelas')}
+                                                className={`flex-1 sm:flex-none rounded-xl px-3.5 py-2 text-xs font-bold transition-all ${
+                                                    trenScope === 'kelas'
+                                                        ? 'bg-primary text-white shadow-sm'
+                                                        : 'text-slate-600 hover:text-slate-900'
+                                                }`}
+                                            >
+                                                Kelas Ini
+                                            </button>
+                                            <button
+                                                type="button"
+                                                onClick={() => setTrenScope('semua')}
+                                                className={`flex-1 sm:flex-none rounded-xl px-3.5 py-2 text-xs font-bold transition-all ${
+                                                    trenScope === 'semua'
+                                                        ? 'bg-primary text-white shadow-sm'
+                                                        : 'text-slate-600 hover:text-slate-900'
+                                                }`}
+                                            >
+                                                Semua Kelas / Riwayat X–XII
+                                            </button>
+                                        </div>
                                     </div>
-                                    <div className="w-full flex-grow rounded-2xl border border-border/50 bg-white shadow-inner flex flex-col min-h-0 min-w-0 h-[350px] overflow-hidden p-3 sm:p-5">
+
+                                    {riwayatKelasSiswa.length > 0 && (
+                                        <div className="mb-4 flex flex-wrap items-center gap-2 rounded-2xl border border-slate-200/80 bg-slate-50/80 px-4 py-2.5 text-xs">
+                                            <span className="font-bold uppercase tracking-wider text-slate-500">Jejak Kelas:</span>
+                                            {riwayatKelasSiswa.map((rk, idx) => (
+                                                <React.Fragment key={`${rk.id_kelas}-${rk.tahun_ajaran || idx}`}>
+                                                    {idx > 0 && <span className="text-slate-400 font-bold">→</span>}
+                                                    <span className={`inline-flex items-center gap-1.5 rounded-full px-3 py-1 font-semibold ${
+                                                        rk.is_aktif
+                                                            ? 'bg-primary/10 text-primary border border-primary/20'
+                                                            : 'bg-white text-slate-600 border border-slate-200'
+                                                    }`}>
+                                                        <span>{rk.nama_kelas || '-'}</span>
+                                                        {rk.tahun_ajaran && <span className="text-[10px] opacity-80">({rk.tahun_ajaran})</span>}
+                                                        {rk.is_aktif && <span className="rounded-full bg-primary px-1.5 py-0.5 text-[9px] font-bold text-white">Aktif</span>}
+                                                    </span>
+                                                </React.Fragment>
+                                            ))}
+                                        </div>
+                                    )}
+
+                                    {!analyticsLoading && trenStats && (
+                                        <div className="mb-4 grid grid-cols-2 sm:grid-cols-4 gap-2.5 sm:gap-3">
+                                            <div className="rounded-2xl border border-slate-200/80 bg-white px-3.5 py-2.5 shadow-xs">
+                                                <p className="text-[10px] font-bold uppercase tracking-wider text-slate-400">Total Asesmen</p>
+                                                <p className="mt-0.5 text-lg font-extrabold text-slate-900">{trenStats.total}</p>
+                                            </div>
+                                            <div className="rounded-2xl border border-slate-200/80 bg-white px-3.5 py-2.5 shadow-xs">
+                                                <p className="text-[10px] font-bold uppercase tracking-wider text-slate-400">Rata-rata</p>
+                                                <p className="mt-0.5 text-lg font-extrabold text-primary">{trenStats.rataRata}</p>
+                                            </div>
+                                            <div className="rounded-2xl border border-emerald-200/70 bg-emerald-50/50 px-3.5 py-2.5 shadow-xs">
+                                                <p className="text-[10px] font-bold uppercase tracking-wider text-emerald-600">Tertinggi</p>
+                                                <p className="mt-0.5 text-lg font-extrabold text-emerald-700">{trenStats.tertinggi}</p>
+                                            </div>
+                                            <div className="rounded-2xl border border-amber-200/70 bg-amber-50/50 px-3.5 py-2.5 shadow-xs">
+                                                <p className="text-[10px] font-bold uppercase tracking-wider text-amber-600">Terendah</p>
+                                                <p className="mt-0.5 text-lg font-extrabold text-amber-700">{trenStats.terendah}</p>
+                                            </div>
+                                        </div>
+                                    )}
+
+                                    {!analyticsLoading && trenChartData.length > 3 && (
+                                        <p className={`mb-2 text-[11px] text-slate-400 italic flex items-center gap-1 ${trenChartData.length <= 7 ? 'md:hidden' : ''}`}>
+                                            <svg className="w-3.5 h-3.5 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M8 7h12m0 0l-4-4m4 4l-4 4m0 6H4m0 0l4 4m-4-4l4-4" /></svg>
+                                            Geser grafik ke kanan/kiri untuk melihat seluruh riwayat nilai
+                                        </p>
+                                    )}
+
+                                    <div className="w-full flex-grow rounded-2xl border border-border/50 bg-white shadow-inner flex flex-col min-h-0 min-w-0 h-[360px] sm:h-[380px] overflow-hidden">
                                         {analyticsLoading ? (
                                             <div className="flex h-full items-center justify-center text-sm font-medium text-slate-500">Memuat grafik...</div>
-                                        ) : analyticsData?.tren_nilai?.length > 0 ? (
-                                            <ResponsiveContainer width="100%" height="100%">
-                                                <LineChart data={analyticsData.tren_nilai} margin={{ top: 10, right: 30, left: -25, bottom: 20 }}>
-                                                    <CartesianGrid strokeDasharray="4 4" vertical={false} stroke="#f1f5f9" />
-                                                    <XAxis dataKey="name" axisLine={false} tickLine={false} tick={{ fontSize: 11, fill: '#64748b', fontWeight: 600 }} interval={0} height={40} />
-                                                    <YAxis allowDecimals={false} domain={[0, 100]} axisLine={false} tickLine={false} tick={{ fontSize: 11, fill: '#64748b', fontWeight: 600 }} />
-                                                    <Tooltip 
-                                                        cursor={{ stroke: '#cbd5e1', strokeWidth: 2, strokeDasharray: '4 4' }}
-                                                        contentStyle={{ borderRadius: '12px', border: 'none', boxShadow: '0 4px 6px -1px rgb(0 0 0 / 0.1)' }}
-                                                        formatter={(value, name, props) => [`${value} Pts`, props.payload.full_name]}
-                                                    />
-                                                    <Line type="monotone" dataKey="value" stroke="#3B82F6" strokeWidth={3} dot={{ r: 5, fill: '#3B82F6', strokeWidth: 2, stroke: '#fff' }} activeDot={{ r: 8, stroke: '#fff', strokeWidth: 3 }} name="Nilai Akhir" />
-                                                </LineChart>
-                                            </ResponsiveContainer>
+                                        ) : trenChartData.length > 0 ? (
+                                            <div className="flex-1 w-full overflow-x-auto overflow-y-hidden custom-scrollbar p-2 sm:p-4">
+                                                <div className="h-full w-full" style={{ minWidth: `${trenChartMinWidth}px` }}>
+                                                    <ResponsiveContainer width="100%" height="100%">
+                                                        <AreaChart data={trenChartData} margin={{ top: 16, right: 24, left: 4, bottom: 8 }}>
+                                                            <defs>
+                                                                <linearGradient id="guruTrenNilaiFill" x1="0" y1="0" x2="0" y2="1">
+                                                                    <stop offset="5%" stopColor="#2563EB" stopOpacity={0.28} />
+                                                                    <stop offset="95%" stopColor="#2563EB" stopOpacity={0.02} />
+                                                                </linearGradient>
+                                                            </defs>
+                                                            <CartesianGrid strokeDasharray="4 4" vertical={false} stroke="#e2e8f0" />
+                                                            <XAxis
+                                                                dataKey="pointKey"
+                                                                axisLine={false}
+                                                                tickLine={false}
+                                                                interval={0}
+                                                                padding={{ left: 48, right: 48 }}
+                                                                height={trenScope === 'semua' ? 66 : 50}
+                                                                tick={<CustomTrenXAxisTick pointMap={trenPointMap} showClass={trenScope === 'semua'} />}
+                                                            />
+                                                            <YAxis
+                                                                width={36}
+                                                                allowDecimals={false}
+                                                                domain={[0, 100]}
+                                                                ticks={[0, 25, 50, 75, 100]}
+                                                                axisLine={false}
+                                                                tickLine={false}
+                                                                tick={{ fontSize: 11, fill: '#64748b', fontWeight: 600 }}
+                                                            />
+                                                            <Tooltip
+                                                                cursor={{ stroke: '#94a3b8', strokeWidth: 1.5, strokeDasharray: '4 4' }}
+                                                                content={<CustomTrenTooltip />}
+                                                            />
+                                                            <Area
+                                                                type="monotone"
+                                                                dataKey="value"
+                                                                stroke="#2563EB"
+                                                                strokeWidth={3}
+                                                                fillOpacity={1}
+                                                                fill="url(#guruTrenNilaiFill)"
+                                                                dot={{ r: 5, fill: '#2563EB', strokeWidth: 2.5, stroke: '#fff' }}
+                                                                activeDot={{ r: 7.5, fill: '#1E3A5F', stroke: '#fff', strokeWidth: 3 }}
+                                                                name="Nilai Akhir"
+                                                            />
+                                                        </AreaChart>
+                                                    </ResponsiveContainer>
+                                                </div>
+                                            </div>
                                         ) : (
-                                            <div className="flex flex-1 flex-col items-center justify-center text-sm font-medium text-slate-400 gap-3">
+                                            <div className="flex flex-1 flex-col items-center justify-center text-sm font-medium text-slate-400 gap-3 p-6 text-center">
                                                 <svg className="w-12 h-12 text-slate-300" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={1.5} d="M7 12l3-3 3 3 4-4M8 21l4-4 4 4M3 4h18M4 4h16v12a1 1 0 01-1 1H5a1 1 0 01-1-1V4z" /></svg>
-                                                <span>Siswa belum mengikuti ujian apa pun di kelas ini.</span>
+                                                <span>
+                                                    {trenScope === 'semua'
+                                                        ? 'Siswa belum memiliki riwayat ujian pada kelas X hingga XII.'
+                                                        : 'Siswa belum mengikuti ujian apa pun di kelas ini.'}
+                                                </span>
                                             </div>
                                         )}
                                     </div>
@@ -256,24 +510,36 @@ export default function GuruAnalitikPage({ session, onLogout }) {
                                     <h3 className="text-xl font-extrabold text-slate-900 tracking-tight">Ketuntasan Belajar Kelas</h3>
                                     <p className="text-sm text-slate-500 mt-1">Perbandingan persentase siswa tuntas dan remedial berdasarkan KKM mata pelajaran.</p>
                                 </div>
-                                <div className="w-full flex-grow rounded-2xl border border-border/50 bg-white shadow-inner flex flex-col min-h-0 min-w-0 h-[350px] overflow-hidden p-3 sm:p-5">
+                                <div className="w-full flex-grow rounded-2xl border border-border/50 bg-white shadow-inner flex flex-col min-h-0 min-w-0 h-[350px] overflow-hidden">
                                     {analyticsLoading ? (
                                         <div className="flex h-full items-center justify-center text-sm font-medium text-slate-500">Memuat grafik...</div>
-                                    ) : analyticsData?.ketuntasan?.length > 0 ? (
-                                        <ResponsiveContainer width="100%" height="100%">
-                                            <BarChart data={analyticsData.ketuntasan} margin={{ top: 10, right: 10, left: -25, bottom: 20 }}>
-                                                <CartesianGrid strokeDasharray="4 4" vertical={false} stroke="#f1f5f9" />
-                                                <XAxis dataKey="name" axisLine={false} tickLine={false} tick={{ fontSize: 11, fill: '#64748b', fontWeight: 600 }} interval={0} height={40} />
-                                                <YAxis allowDecimals={false} axisLine={false} tickLine={false} tick={{ fontSize: 11, fill: '#64748b', fontWeight: 600 }} />
-                                                <Tooltip cursor={{ fill: '#f8fafc' }} contentStyle={{ borderRadius: '12px', border: 'none', boxShadow: '0 4px 6px -1px rgb(0 0 0 / 0.1)' }} />
-                                                <Legend wrapperStyle={{ paddingTop: '20px' }} iconType="circle" />
-                                                <Bar dataKey="Tuntas" fill={COLORS[0]} radius={[4, 4, 0, 0]} maxBarSize={48} />
-                                                <Bar dataKey="Remedial" fill={COLORS[1]} radius={[4, 4, 0, 0]} maxBarSize={48} />
-                                                <Bar dataKey="Belum Mengerjakan" fill="#cbd5e1" radius={[4, 4, 0, 0]} maxBarSize={48} />
-                                            </BarChart>
-                                        </ResponsiveContainer>
+                                    ) : ketuntasanData.length > 0 ? (
+                                        <div className="flex-1 w-full overflow-x-auto overflow-y-hidden custom-scrollbar p-2 sm:p-4">
+                                            <div className="h-full w-full" style={{ minWidth: `${ketuntasanChartMinWidth}px` }}>
+                                                <ResponsiveContainer width="100%" height="100%">
+                                                    <BarChart data={ketuntasanData} margin={{ top: 12, right: 16, left: 4, bottom: 16 }}>
+                                                        <CartesianGrid strokeDasharray="4 4" vertical={false} stroke="#f1f5f9" />
+                                                        <XAxis
+                                                            dataKey="name"
+                                                            axisLine={false}
+                                                            tickLine={false}
+                                                            tick={{ fontSize: 11, fill: '#64748b', fontWeight: 600 }}
+                                                            tickFormatter={(val) => truncateLabel(val, 16)}
+                                                            interval={0}
+                                                            height={36}
+                                                        />
+                                                        <YAxis width={32} allowDecimals={false} axisLine={false} tickLine={false} tick={{ fontSize: 11, fill: '#64748b', fontWeight: 600 }} />
+                                                        <Tooltip cursor={{ fill: '#f8fafc' }} contentStyle={{ borderRadius: '12px', border: 'none', boxShadow: '0 4px 6px -1px rgb(0 0 0 / 0.1)' }} />
+                                                        <Legend wrapperStyle={{ paddingTop: '12px' }} iconType="circle" />
+                                                        <Bar dataKey="Tuntas" fill={COLORS[0]} radius={[4, 4, 0, 0]} maxBarSize={48} />
+                                                        <Bar dataKey="Remedial" fill={COLORS[1]} radius={[4, 4, 0, 0]} maxBarSize={48} />
+                                                        <Bar dataKey="Belum Mengerjakan" fill="#cbd5e1" radius={[4, 4, 0, 0]} maxBarSize={48} />
+                                                    </BarChart>
+                                                </ResponsiveContainer>
+                                            </div>
+                                        </div>
                                     ) : (
-                                        <div className="flex flex-1 flex-col items-center justify-center text-sm font-medium text-slate-400 gap-3">
+                                        <div className="flex flex-1 flex-col items-center justify-center text-sm font-medium text-slate-400 gap-3 p-6 text-center">
                                             <svg className="w-12 h-12 text-slate-300" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={1.5} d="M7 12l3-3 3 3 4-4M8 21l4-4 4 4M3 4h18M4 4h16v12a1 1 0 01-1 1H5a1 1 0 01-1-1V4z" /></svg>
                                             <span>Belum ada data nilai ujian yang dapat dianalisis untuk ketuntasan.</span>
                                         </div>
@@ -305,7 +571,7 @@ export default function GuruAnalitikPage({ session, onLogout }) {
                             <p className="relative z-10 mt-3 text-sm text-accent max-w-lg">Deteksi tren penurunan nilai maupun kelemahan spesifik secara lebih dini untuk evaluasi pembelajaran yang dipersonalisasi.</p>
                             
                             <div className="relative z-10 mt-8 grid gap-4 sm:grid-cols-2 lg:grid-cols-4 flex-grow">
-                                {(diagnostics?.data || []).filter(item => String(item.sesi_asesmen?.id_kelas) === String(selectedKelas) && (!selectedSiswa || String(item.id_siswa) === String(selectedSiswa))).slice(0, 4).map((item) => (
+                                {displayedDiagnostics.map((item) => (
                                     <div key={item.id_analisis} className="flex flex-col justify-between rounded-2xl border border-white/10 bg-white/5 p-5 backdrop-blur-md transition-all hover:bg-white/10 hover:border-white/20">
                                         <div>
                                             <div className="flex items-start justify-between gap-2">
@@ -313,7 +579,9 @@ export default function GuruAnalitikPage({ session, onLogout }) {
                                                 <span className={`shrink-0 rounded-lg px-2.5 py-1 text-xs font-black tracking-wide ${item.skor_total >= 80 ? 'bg-emerald-500/20 text-emerald-300' : item.skor_total >= 60 ? 'bg-amber-500/20 text-amber-300' : 'bg-rose-500/20 text-rose-300'}`}>{item.skor_total} Pts</span>
                                             </div>
                                             <p className="mt-1.5 text-xs font-medium text-slate-400">
-                                                {item.sesi_asesmen?.mata_pelajaran?.nama_mapel || 'Mapel'} • {item.tanggal_generate ? new Date(item.tanggal_generate).toLocaleString('id-ID', { day: 'numeric', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit' }).replace(/\./g, ':') + ' WIB' : ''}
+                                                {item.sesi_asesmen?.mata_pelajaran?.nama_mapel || 'Mapel'}
+                                                {item.sesi_asesmen?.kelas?.nama_kelas ? ` • ${item.sesi_asesmen.kelas.nama_kelas}` : ''}
+                                                {item.tanggal_generate ? ` • ${new Date(item.tanggal_generate).toLocaleString('id-ID', { day: 'numeric', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit' }).replace(/\./g, ':')} WIB` : ''}
                                             </p>
                                         </div>
                                         <div className="mt-5 pt-4 border-t border-white/10">
@@ -333,7 +601,7 @@ export default function GuruAnalitikPage({ session, onLogout }) {
                                         </div>
                                     </div>
                                 ))}
-                                {!wsLoading && (diagnostics?.data || []).filter(item => String(item.sesi_asesmen?.id_kelas) === String(selectedKelas) && (!selectedSiswa || String(item.id_siswa) === String(selectedSiswa))).length === 0 ? (
+                                {!wsLoading && !analyticsLoading && displayedDiagnostics.length === 0 ? (
                                     <div className="col-span-full flex h-32 items-center justify-center rounded-2xl border border-dashed border-white/20 bg-white/5 text-sm text-slate-400 backdrop-blur-sm">
                                         Belum ada data analisis diagnostik AI yang sesuai dengan filter kelas/siswa Anda.
                                     </div>

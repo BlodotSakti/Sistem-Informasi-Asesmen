@@ -1,11 +1,11 @@
-import React, { useCallback, useEffect, useState, useMemo } from 'react';
+import React, { useCallback, useEffect, useState, useMemo, useRef } from 'react';
 import DashboardLayout from '../components/layout/DashboardLayout';
 import StatCard from '../components/ui/StatCard';
 import ActivityLogModal, { getLogActionBadge, LogRoleIcon } from '../components/admin/ActivityLogModal';
 import { apiFetch } from '../lib/api';
 import { hasActiveSession } from '../lib/session';
 import { adminNavigation } from './adminNavigation';
-import { LineChart, Line, BarChart, Bar, AreaChart, Area, Cell, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer } from 'recharts';
+import { BarChart, Bar, AreaChart, Area, Cell, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer, LabelList } from 'recharts';
 
 const CHART_COLORS = [
     '#1E3A5F', '#D9A441', '#8A2332', '#2D9C6F', '#7C3AED',
@@ -13,17 +13,123 @@ const CHART_COLORS = [
     '#6366F1', '#14B8A6', '#F97316', '#06B6D4', '#8B5CF6',
 ];
 
-const CustomXAxisTick = ({ x, y, payload }) => {
-    const value = payload.value || '';
-    const maxLen = 15;
-    const displayLabel = value.length > maxLen ? value.slice(0, maxLen) + '…' : value;
-    
+const DATA_TYPE_META = {
+    siswa_per_kelas: { label: 'Siswa per Kelas', unit: 'Siswa', itemUnit: 'Kelas' },
+    siswa_per_tingkat: { label: 'Siswa per Tingkat', unit: 'Siswa', itemUnit: 'Tingkat' },
+    soal_per_mapel: { label: 'Soal per Mapel', unit: 'Soal', itemUnit: 'Mapel' },
+    soal_per_tingkat_kelas: { label: 'Soal per Tingkat', unit: 'Soal', itemUnit: 'Tingkat' },
+    soal_per_level_kognitif: { label: 'Soal per Level Kognitif', unit: 'Soal', itemUnit: 'Level' },
+    kelas_per_semester: { label: 'Kelas per Semester', unit: 'Kelas', itemUnit: 'Semester' },
+};
+
+function truncateLabel(text, maxLen = 14) {
+    if (!text) return '';
+    const str = String(text).trim();
+    if (str.length <= maxLen) return str;
+    return `${str.slice(0, maxLen - 1)}…`;
+}
+
+function getTingkatRank(name = '') {
+    const token = String(name).trim().replace(/^Kelas\s+/i, '').replace(/^Tingkat\s+/i, '').split(/\s+/)[0]?.toUpperCase();
+    if (token === 'X') return 1;
+    if (token === 'XI') return 2;
+    if (token === 'XII') return 3;
+    return 99;
+}
+
+function splitAdminTickLines(item, dataType) {
+    const rawName = String(item?.name || '');
+
+    if (dataType === 'kelas_per_semester' && rawName.includes(' - ')) {
+        const [tahun, semester] = rawName.split(' - ');
+        return {
+            line1: truncateLabel(tahun, 13),
+            line2: truncateLabel(semester.replace(/^Semester\s+/i, 'Sem. '), 14),
+        };
+    }
+
+    if (dataType === 'soal_per_mapel') {
+        const primary = item?.nama_mapel || rawName.replace(/\s*\([^)]*\)$/, '');
+        const sub = item?.tingkat ? `Kelas ${item.tingkat}` : '';
+        return {
+            line1: truncateLabel(primary, 13),
+            line2: sub,
+        };
+    }
+
+    if (dataType === 'soal_per_level_kognitif') {
+        return {
+            line1: truncateLabel(rawName, 10),
+            line2: item?.description ? truncateLabel(item.description, 12) : '',
+        };
+    }
+
+    if (dataType === 'siswa_per_kelas') {
+        const parts = rawName.trim().split(/\s+/);
+        if (parts.length >= 2 && /^(X|XI|XII)$/i.test(parts[0])) {
+            const tingkatPrefix = parts.length >= 3 && /^\d+$/.test(parts[1]) ? `${parts[0]} ${parts[1]}` : parts[0];
+            const rest = parts.slice(tingkatPrefix.split(' ').length).join(' ');
+            if (rest) {
+                return {
+                    line1: truncateLabel(tingkatPrefix, 10),
+                    line2: truncateLabel(rest, 13),
+                };
+            }
+        }
+    }
+
+    return {
+        line1: truncateLabel(rawName, 14),
+        line2: '',
+    };
+}
+
+const CustomAdminXAxisTick = ({ x, y, payload, itemMap, dataType }) => {
+    const item = itemMap?.get(payload?.value) || { name: payload?.value || '' };
+    const { line1, line2 } = splitAdminTickLines(item, dataType);
+
     return (
         <g transform={`translate(${x},${y})`}>
-            <text x={0} y={0} dy={16} textAnchor="end" fill="#64748b" fontSize={10} fontWeight={600} transform="rotate(-25)">
-                {displayLabel}
+            <text x={0} y={0} textAnchor="middle" fill="#334155" fontSize={11} fontWeight={700}>
+                <tspan x={0} dy={14}>{line1}</tspan>
+                {line2 && (
+                    <tspan x={0} dy={14} fill="#64748b" fontSize={10} fontWeight={600}>
+                        {line2}
+                    </tspan>
+                )}
             </text>
         </g>
+    );
+};
+
+const CustomAdminTooltip = ({ active, payload, dataType, selectedSemester }) => {
+    if (!active || !payload || payload.length === 0) return null;
+
+    const item = payload[0]?.payload || {};
+    const val = Number(item.value ?? payload[0]?.value ?? 0);
+    const meta = DATA_TYPE_META[dataType] || { label: 'Statistik', unit: 'Data' };
+    const title = item.label || item.name || '-';
+    const showSemester = (dataType === 'siswa_per_kelas' || dataType === 'siswa_per_tingkat');
+    const subtitle = showSemester
+        ? (selectedSemester === 'all' ? 'Semua Semester' : selectedSemester)
+        : meta.label;
+
+    return (
+        <div className="max-w-[240px] rounded-2xl border border-slate-200/80 bg-white/95 p-3.5 shadow-xl backdrop-blur-md">
+            <div className="flex items-center gap-2">
+                {item.fill && (
+                    <span className="h-2.5 w-2.5 rounded-full shrink-0" style={{ backgroundColor: item.fill }} />
+                )}
+                <p className="text-xs font-extrabold text-slate-900 leading-snug">{title}</p>
+            </div>
+            {subtitle && (
+                <p className="mt-1 text-[11px] font-medium text-slate-500">{subtitle}</p>
+            )}
+            <div className="mt-2 flex items-baseline gap-1.5">
+                <span className="text-lg font-black text-primary">{val}</span>
+                <span className="text-xs font-semibold text-slate-500">{meta.unit}</span>
+            </div>
+        </div>
     );
 };
 
@@ -64,41 +170,85 @@ export default function AdminDashboard({ session, onLogout }) {
     const [semesterOpen, setSemesterOpen] = useState(false);
     const [isLogModalOpen, setIsLogModalOpen] = useState(false);
     const [logModalInitialKategori, setLogModalInitialKategori] = useState('all');
+    const filterContainerRef = useRef(null);
+
+    useEffect(() => {
+        const handleOutside = (event) => {
+            if (filterContainerRef.current && !filterContainerRef.current.contains(event.target)) {
+                setChartTypeOpen(false);
+                setDataTypeOpen(false);
+                setSemesterOpen(false);
+            }
+        };
+        document.addEventListener('mousedown', handleOutside);
+        return () => document.removeEventListener('mousedown', handleOutside);
+    }, []);
+
+    // Pastikan selectedSemester dari localStorage selalu valid terhadap daftar tahun_ajaran_options
+    useEffect(() => {
+        if (
+            selectedSemester !== 'all' &&
+            Array.isArray(data.tahun_ajaran_options) &&
+            data.tahun_ajaran_options.length > 0 &&
+            !data.tahun_ajaran_options.includes(selectedSemester)
+        ) {
+            setSelectedSemester('all');
+        }
+    }, [selectedSemester, data.tahun_ajaran_options]);
 
     const activeChartData = useMemo(() => {
         if (!data.chart || Object.keys(data.chart).length === 0) return [];
-        let ds = data.chart[dataType] || [];
+        const ds = data.chart[dataType] || [];
         
         if (dataType === 'siswa_per_kelas' || dataType === 'siswa_per_tingkat') {
             if (selectedSemester === 'all') {
                 const agg = {};
-                Object.values(ds).flat().forEach(item => {
-                    if (!agg[item.name]) agg[item.name] = 0;
-                    agg[item.name] += item.value;
+                Object.values(ds).flat().forEach((item) => {
+                    if (!agg[item.name]) {
+                        agg[item.name] = { ...item, value: 0 };
+                    }
+                    agg[item.name].value += Number(item.value || 0);
                 });
-                return Object.keys(agg).map(k => ({ name: k, value: agg[k] })).sort((a,b) => a.name.localeCompare(b.name));
-            } else {
-                return ds[selectedSemester] || [];
+                return Object.values(agg).sort((a, b) => {
+                    const rankCmp = getTingkatRank(a.name) - getTingkatRank(b.name);
+                    if (rankCmp !== 0) return rankCmp;
+                    return String(a.name).localeCompare(String(b.name), 'id', { numeric: true });
+                });
             }
+            return ds[selectedSemester] || [];
         }
-        return ds;
+        return Array.isArray(ds) ? ds : [];
     }, [data.chart, dataType, selectedSemester]);
 
     const activeChartDataColored = useMemo(() => {
         return activeChartData.map((entry, index) => ({
             ...entry,
-            fill: CHART_COLORS[index % CHART_COLORS.length]
+            pointKey: entry.point_key || `item_${index}`,
+            value: Number(entry.value || 0),
+            fill: CHART_COLORS[index % CHART_COLORS.length],
         }));
     }, [activeChartData]);
 
-    const DATA_TYPE_LABELS = {
-        'siswa_per_kelas': 'Siswa per Kelas',
-        'siswa_per_tingkat': 'Siswa per Tingkat',
-        'soal_per_mapel': 'Soal per Mapel',
-        'soal_per_tingkat_kelas': 'Soal per Tingkat',
-        'soal_per_level_kognitif': 'Soal per Level Kognitif',
-        'kelas_per_semester': 'Kelas per Semester',
-    };
+    const chartItemMap = useMemo(() => {
+        const map = new Map();
+        activeChartDataColored.forEach((item) => {
+            map.set(item.pointKey, item);
+        });
+        return map;
+    }, [activeChartDataColored]);
+
+    const chartSummaryBadge = useMemo(() => {
+        if (loading || activeChartDataColored.length === 0) return null;
+        const meta = DATA_TYPE_META[dataType] || { unit: 'Data', itemUnit: 'Item' };
+        const total = activeChartDataColored.reduce((acc, item) => acc + item.value, 0);
+        return `${activeChartDataColored.length} ${meta.itemUnit} • ${total} ${meta.unit}`;
+    }, [loading, activeChartDataColored, dataType]);
+
+    const adminChartMinWidth = Math.max(activeChartDataColored.length * 108, 300);
+
+    const DATA_TYPE_LABELS = Object.fromEntries(
+        Object.entries(DATA_TYPE_META).map(([k, v]) => [k, v.label])
+    );
 
     const navigation = adminNavigation;
 
@@ -240,17 +390,25 @@ export default function AdminDashboard({ session, onLogout }) {
 
             <div className="grid gap-6 lg:grid-cols-[2fr_1fr] w-full min-w-0">
                 <section className="rounded-2xl sm:rounded-[2.5rem] border border-border bg-white/60 backdrop-blur-xl p-4 sm:p-8 shadow-sm flex flex-col min-w-0">
-                    <div className="mb-6 flex flex-col sm:flex-row sm:items-start justify-between gap-4">
-                        <div>
-                            <h4 className="text-[10px] sm:text-xs font-bold uppercase tracking-[0.3em] text-slate-500">GRAFIK ANALITIK</h4>
-                            <h3 className="mt-1 text-lg sm:text-xl lg:text-2xl font-extrabold text-slate-900 tracking-tight">Statistik Data</h3>
+                    <div className="mb-4 flex flex-col sm:flex-row sm:items-start justify-between gap-4">
+                        <div className="shrink-0">
+                            <div className="flex flex-wrap items-center gap-2">
+                                <h4 className="text-[10px] sm:text-xs font-bold uppercase tracking-[0.3em] text-slate-500 whitespace-nowrap">GRAFIK ANALITIK</h4>
+                                {chartSummaryBadge && (
+                                    <span className="inline-flex items-center rounded-full border border-slate-200 bg-slate-100/90 px-2.5 py-0.5 text-[10px] font-bold text-slate-600 whitespace-nowrap">
+                                        {chartSummaryBadge}
+                                    </span>
+                                )}
+                            </div>
+                            <h3 className="mt-1 text-lg sm:text-xl lg:text-2xl font-extrabold text-slate-900 tracking-tight whitespace-nowrap">Statistik Data</h3>
                         </div>
-                        <div className="flex flex-wrap gap-2">
+                        <div className="flex flex-wrap items-center gap-2 sm:justify-end" ref={filterContainerRef}>
                             {/* Chart Type Dropdown */}
                             <div className="relative">
                                 <button
+                                    type="button"
                                     onClick={() => { setChartTypeOpen(v => !v); setDataTypeOpen(false); setSemesterOpen(false); }}
-                                    className="flex items-center gap-2 rounded-2xl px-3.5 py-2 text-sm font-semibold bg-[#111827] text-white border border-[#111827] shadow-lg shadow-slate-900/20 transition-all duration-200"
+                                    className="flex items-center gap-2 rounded-2xl px-3.5 py-2 text-xs sm:text-sm font-semibold bg-[#111827] text-white border border-[#111827] shadow-md shadow-slate-900/15 transition-all duration-200 hover:bg-slate-800"
                                 >
                                     <span>{chartType === 'area' ? '📈' : '📊'}</span>
                                     <span>{chartType === 'area' ? 'Grafik Area' : 'Grafik Batang'}</span>
@@ -263,7 +421,7 @@ export default function AdminDashboard({ session, onLogout }) {
                                                 { value: 'area', label: 'Grafik Area', icon: '📈' },
                                                 { value: 'bar', label: 'Grafik Batang', icon: '📊' }
                                             ].map((opt) => (
-                                                <button key={opt.value} onClick={() => { setChartType(opt.value); setChartTypeOpen(false); }} className={`w-full flex items-center gap-2 rounded-xl px-3 py-2 text-sm font-medium transition-colors ${chartType === opt.value ? 'bg-[#111827] text-white' : 'text-slate-700 hover:bg-slate-50'}`}>
+                                                <button type="button" key={opt.value} onClick={() => { setChartType(opt.value); setChartTypeOpen(false); }} className={`w-full flex items-center gap-2 rounded-xl px-3 py-2 text-sm font-medium transition-colors ${chartType === opt.value ? 'bg-[#111827] text-white' : 'text-slate-700 hover:bg-slate-50'}`}>
                                                     <span>{opt.icon}</span>
                                                     <span>{opt.label}</span>
                                                 </button>
@@ -276,18 +434,19 @@ export default function AdminDashboard({ session, onLogout }) {
                             {/* Data Type Dropdown */}
                             <div className="relative">
                                 <button
+                                    type="button"
                                     onClick={() => { setDataTypeOpen(v => !v); setChartTypeOpen(false); setSemesterOpen(false); }}
-                                    className="flex items-center gap-2 rounded-2xl px-3.5 py-2 text-sm font-semibold border transition-all duration-200 bg-white text-slate-700 border-slate-200 hover:border-primary/40 hover:bg-slate-50 shadow-sm"
+                                    className="flex items-center gap-2 rounded-2xl px-3.5 py-2 text-xs sm:text-sm font-semibold border transition-all duration-200 bg-white text-slate-700 border-slate-200 hover:border-primary/40 hover:bg-slate-50 shadow-sm"
                                 >
                                     <span>📑</span>
-                                    <span>{DATA_TYPE_LABELS[dataType]}</span>
+                                    <span className="max-w-[165px] truncate">{DATA_TYPE_LABELS[dataType] || 'Siswa per Kelas'}</span>
                                     <svg className={`w-3.5 h-3.5 flex-shrink-0 transition-transform duration-200 ${dataTypeOpen ? 'rotate-180' : ''}`} fill="none" viewBox="0 0 24 24" stroke="currentColor"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2.5} d="M19 9l-7 7-7-7" /></svg>
                                 </button>
                                 {dataTypeOpen && (
                                     <div className="absolute left-0 sm:left-auto sm:right-0 top-full mt-2 w-56 z-50 rounded-2xl border border-slate-100 bg-white shadow-2xl overflow-hidden">
                                         <div className="p-1.5">
                                             {Object.entries(DATA_TYPE_LABELS).map(([key, label]) => (
-                                                <button key={key} onClick={() => { setDataType(key); setDataTypeOpen(false); }} className={`w-full text-left rounded-xl px-3 py-2 text-sm font-medium transition-colors ${dataType === key ? 'bg-primary/10 text-primary' : 'text-slate-700 hover:bg-slate-50'}`}>
+                                                <button type="button" key={key} onClick={() => { setDataType(key); setDataTypeOpen(false); }} className={`w-full text-left rounded-xl px-3 py-2 text-sm font-medium transition-colors ${dataType === key ? 'bg-primary text-white' : 'text-slate-700 hover:bg-slate-50'}`}>
                                                     {label}
                                                 </button>
                                             ))}
@@ -300,18 +459,19 @@ export default function AdminDashboard({ session, onLogout }) {
                             {(dataType === 'siswa_per_kelas' || dataType === 'siswa_per_tingkat') && (
                                 <div className="relative">
                                     <button
+                                        type="button"
                                         onClick={() => { setSemesterOpen(v => !v); setChartTypeOpen(false); setDataTypeOpen(false); }}
-                                        className={`flex items-center gap-2 rounded-2xl px-3.5 py-2 text-sm font-semibold border transition-all duration-200 ${selectedSemester !== 'all' ? 'bg-primary text-white border-primary shadow-md shadow-primary/25' : 'bg-white text-slate-700 border-slate-200 hover:border-primary/40 hover:bg-slate-50 shadow-sm'}`}
+                                        className={`flex items-center gap-2 rounded-2xl px-3.5 py-2 text-xs sm:text-sm font-semibold border transition-all duration-200 ${selectedSemester !== 'all' ? 'bg-primary text-white border-primary shadow-md shadow-primary/25' : 'bg-white text-slate-700 border-slate-200 hover:border-primary/40 hover:bg-slate-50 shadow-sm'}`}
                                     >
                                         <span>📅</span>
-                                        <span className="max-w-[110px] truncate">{selectedSemester === 'all' ? 'Semua Semester' : selectedSemester}</span>
+                                        <span className="max-w-[175px] truncate">{selectedSemester === 'all' ? 'Semua Semester' : selectedSemester}</span>
                                         <svg className={`w-3.5 h-3.5 flex-shrink-0 transition-transform duration-200 ${semesterOpen ? 'rotate-180' : ''}`} fill="none" viewBox="0 0 24 24" stroke="currentColor"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2.5} d="M19 9l-7 7-7-7" /></svg>
                                     </button>
                                     {semesterOpen && (
                                         <div className="absolute left-0 sm:left-auto sm:right-0 top-full mt-2 w-64 z-50 rounded-2xl border border-slate-100 bg-white shadow-2xl overflow-hidden">
                                             <div className="p-1.5 max-h-60 overflow-y-auto custom-scrollbar">
-                                                {[{ value: 'all', label: 'Semua Semester' }, ...data.tahun_ajaran_options.map(p => ({ value: p, label: p }))].map((opt) => (
-                                                    <button key={opt.value} onClick={() => { setSelectedSemester(opt.value); setSemesterOpen(false); }} className={`w-full text-left rounded-xl px-3 py-2 text-sm font-medium transition-colors ${selectedSemester === opt.value ? 'bg-primary text-white' : 'text-slate-700 hover:bg-slate-50'}`}>
+                                                {[{ value: 'all', label: 'Semua Semester' }, ...(data.tahun_ajaran_options || []).map(p => ({ value: p, label: p }))].map((opt) => (
+                                                    <button type="button" key={opt.value} onClick={() => { setSelectedSemester(opt.value); setSemesterOpen(false); }} className={`w-full text-left rounded-xl px-3 py-2 text-sm font-medium transition-colors ${selectedSemester === opt.value ? 'bg-primary text-white' : 'text-slate-700 hover:bg-slate-50'}`}>
                                                         {opt.label}
                                                     </button>
                                                 ))}
@@ -322,40 +482,96 @@ export default function AdminDashboard({ session, onLogout }) {
                             )}
                         </div>
                     </div>
+
+                    {!loading && activeChartDataColored.length > 3 && (
+                        <p className={`mb-2 text-[11px] text-slate-400 italic flex items-center gap-1 ${activeChartDataColored.length <= 7 ? 'md:hidden' : ''}`}>
+                            <svg className="w-3.5 h-3.5 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M8 7h12m0 0l-4-4m4 4l-4 4m0 6H4m0 0l4 4m-4-4l4-4" /></svg>
+                            Geser grafik ke kanan/kiri untuk melihat seluruh data
+                        </p>
+                    )}
                     
-                    <div className="w-full flex-grow rounded-2xl border border-border/50 bg-white shadow-inner flex flex-col min-h-0 min-w-0 h-[340px] overflow-hidden">
+                    <div className="w-full flex-grow rounded-2xl border border-border/50 bg-white shadow-inner flex flex-col min-h-0 min-w-0 h-[360px] sm:h-[380px] overflow-hidden">
                         {loading ? (
                             <div className="flex-1 flex items-center justify-center rounded-xl bg-slate-50 text-sm text-slate-400">
                                 Memuat grafik...
                             </div>
                         ) : activeChartDataColored.length > 0 ? (
-                            <div className="flex-1 w-full overflow-x-auto overflow-y-hidden custom-scrollbar p-3 sm:p-5">
-                                <div className="h-full min-w-[600px] sm:min-w-0 relative">
+                            <div className="flex-1 w-full overflow-x-auto overflow-y-hidden custom-scrollbar p-2 sm:p-4">
+                                <div className="h-full w-full relative" style={{ minWidth: `${adminChartMinWidth}px` }}>
                                     <ResponsiveContainer width="100%" height="100%">
                                         {chartType === 'area' ? (
-                                            <AreaChart data={activeChartDataColored} margin={{ top: 10, right: 10, left: -25, bottom: 20 }}>
+                                            <AreaChart data={activeChartDataColored} margin={{ top: 20, right: 24, left: 4, bottom: 8 }}>
                                                 <defs>
                                                     <linearGradient id="colorArea" x1="0" y1="0" x2="0" y2="1">
-                                                        <stop offset="5%" stopColor="#8A2332" stopOpacity={0.4} />
-                                                        <stop offset="95%" stopColor="#8A2332" stopOpacity={0} />
+                                                        <stop offset="5%" stopColor="#8A2332" stopOpacity={0.35} />
+                                                        <stop offset="95%" stopColor="#8A2332" stopOpacity={0.02} />
                                                     </linearGradient>
                                                 </defs>
-                                                <CartesianGrid strokeDasharray="4 4" vertical={false} stroke="#f1f5f9" />
-                                                <XAxis dataKey="name" axisLine={false} tickLine={false} tick={<CustomXAxisTick />} interval={0} height={70} />
-                                                <YAxis allowDecimals={false} axisLine={false} tickLine={false} tick={{ fill: '#64748b', fontSize: 11, fontWeight: 600 }} />
-                                                <Tooltip contentStyle={{ borderRadius: '12px', border: 'none', boxShadow: '0 4px 6px -1px rgb(0 0 0 / 0.1)' }} cursor={{ stroke: '#cbd5e1', strokeWidth: 2, strokeDasharray: '4 4' }} />
-                                                <Area type="monotone" dataKey="value" stroke="#8A2332" strokeWidth={3} fillOpacity={1} fill="url(#colorArea)" dot={{ r: 5, fill: '#8A2332', stroke: '#fff', strokeWidth: 2 }} activeDot={{ r: 8, fill: '#8A2332', stroke: '#fff', strokeWidth: 3 }} />
+                                                <CartesianGrid strokeDasharray="4 4" vertical={false} stroke="#e2e8f0" />
+                                                <XAxis
+                                                    dataKey="pointKey"
+                                                    axisLine={false}
+                                                    tickLine={false}
+                                                    interval={0}
+                                                    padding={{ left: 42, right: 42 }}
+                                                    height={52}
+                                                    tick={<CustomAdminXAxisTick itemMap={chartItemMap} dataType={dataType} />}
+                                                />
+                                                <YAxis
+                                                    width={36}
+                                                    allowDecimals={false}
+                                                    axisLine={false}
+                                                    tickLine={false}
+                                                    tick={{ fill: '#64748b', fontSize: 11, fontWeight: 600 }}
+                                                />
+                                                <Tooltip
+                                                    content={<CustomAdminTooltip dataType={dataType} selectedSemester={selectedSemester} />}
+                                                    cursor={{ stroke: '#94a3b8', strokeWidth: 1.5, strokeDasharray: '4 4' }}
+                                                />
+                                                <Area
+                                                    type="monotone"
+                                                    dataKey="value"
+                                                    stroke="#8A2332"
+                                                    strokeWidth={3}
+                                                    fillOpacity={1}
+                                                    fill="url(#colorArea)"
+                                                    dot={{ r: 5, fill: '#8A2332', stroke: '#fff', strokeWidth: 2.5 }}
+                                                    activeDot={{ r: 7.5, fill: '#1E3A5F', stroke: '#fff', strokeWidth: 3 }}
+                                                />
                                             </AreaChart>
                                         ) : (
-                                            <BarChart data={activeChartDataColored} margin={{ top: 10, right: 10, left: -25, bottom: 20 }}>
-                                                <CartesianGrid strokeDasharray="4 4" vertical={false} stroke="#f1f5f9" />
-                                                <XAxis dataKey="name" axisLine={false} tickLine={false} tick={<CustomXAxisTick />} interval={0} height={70} />
-                                                <YAxis allowDecimals={false} axisLine={false} tickLine={false} tick={{ fill: '#64748b', fontSize: 11, fontWeight: 600 }} />
-                                                <Tooltip contentStyle={{ borderRadius: '12px', border: 'none', boxShadow: '0 4px 6px -1px rgb(0 0 0 / 0.1)' }} cursor={{ fill: '#f8fafc' }} />
-                                                <Bar dataKey="value" radius={[6, 6, 0, 0]} barSize={32} animationDuration={600}>
+                                            <BarChart data={activeChartDataColored} margin={{ top: 24, right: 20, left: 4, bottom: 8 }}>
+                                                <CartesianGrid strokeDasharray="4 4" vertical={false} stroke="#e2e8f0" />
+                                                <XAxis
+                                                    dataKey="pointKey"
+                                                    axisLine={false}
+                                                    tickLine={false}
+                                                    interval={0}
+                                                    padding={{ left: 20, right: 20 }}
+                                                    height={52}
+                                                    tick={<CustomAdminXAxisTick itemMap={chartItemMap} dataType={dataType} />}
+                                                />
+                                                <YAxis
+                                                    width={36}
+                                                    allowDecimals={false}
+                                                    axisLine={false}
+                                                    tickLine={false}
+                                                    tick={{ fill: '#64748b', fontSize: 11, fontWeight: 600 }}
+                                                />
+                                                <Tooltip
+                                                    content={<CustomAdminTooltip dataType={dataType} selectedSemester={selectedSemester} />}
+                                                    cursor={{ fill: '#f8fafc' }}
+                                                />
+                                                <Bar dataKey="value" radius={[8, 8, 0, 0]} maxBarSize={44} animationDuration={600}>
                                                     {activeChartDataColored.map((entry, index) => (
-                                                        <Cell key={`cell-${index}`} fill={entry.fill} />
+                                                        <Cell key={`cell-${entry.pointKey || index}`} fill={entry.fill} />
                                                     ))}
+                                                    <LabelList
+                                                        dataKey="value"
+                                                        position="top"
+                                                        offset={6}
+                                                        style={{ fill: '#334155', fontSize: 11, fontWeight: 700 }}
+                                                    />
                                                 </Bar>
                                             </BarChart>
                                         )}
@@ -363,7 +579,7 @@ export default function AdminDashboard({ session, onLogout }) {
                                 </div>
                             </div>
                         ) : (
-                            <div className="flex-1 flex flex-col items-center justify-center text-sm text-slate-400 font-medium gap-3 p-5">
+                            <div className="flex-1 flex flex-col items-center justify-center text-sm text-slate-400 font-medium gap-3 p-5 text-center">
                                 <svg className="w-12 h-12 text-slate-300" fill="none" viewBox="0 0 24 24" stroke="currentColor">
                                     <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={1.5} d="M7 12l3-3 3 3 4-4M8 21l4-4 4 4M3 4h18M4 4h16v12a1 1 0 01-1 1H5a1 1 0 01-1-1V4z" />
                                 </svg>
@@ -373,11 +589,11 @@ export default function AdminDashboard({ session, onLogout }) {
                         
                         {/* Legend for bar chart */}
                         {chartType === 'bar' && activeChartDataColored.length > 0 && (
-                            <div className="flex flex-wrap items-center justify-center gap-x-3 gap-y-1 px-4 pb-4">
+                            <div className="flex flex-wrap items-center justify-center gap-x-3 gap-y-1.5 border-t border-slate-100 px-4 py-2.5 max-h-20 overflow-y-auto custom-scrollbar">
                                 {activeChartDataColored.map((item) => (
-                                    <div key={item.name} className="flex items-center gap-1.5">
+                                    <div key={item.pointKey} className="flex items-center gap-1.5">
                                         <span className="w-2.5 h-2.5 rounded-full flex-shrink-0" style={{ backgroundColor: item.fill }} />
-                                        <span className="text-[10px] font-semibold text-slate-500">{item.name}</span>
+                                        <span className="text-[10px] font-semibold text-slate-500">{item.label || item.name}</span>
                                     </div>
                                 ))}
                             </div>

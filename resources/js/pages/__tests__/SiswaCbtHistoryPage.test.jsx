@@ -5,11 +5,13 @@ import SiswaCbtHistoryPage from '../SiswaCbtHistoryPage';
 const mockSession = { token: 'mock-token', user: { nama_lengkap: 'Test Siswa', role: 'siswa' } };
 
 const mockHistoryData = {
+    tahun_ajaran_options: ['2026/2027', '2024/2025'],
     data: [
         {
             id_sesi: 1,
             mata_pelajaran: 'Matematika',
             kelas: 'XII IPA 1',
+            tahun_ajaran: '2026/2027',
             tipe_soal: 'PG',
             jenis_asesmen: 'ujian',
             waktu_mulai: '2025-06-01T08:00:00Z',
@@ -25,7 +27,8 @@ const mockHistoryData = {
         {
             id_sesi: 2,
             mata_pelajaran: 'Fisika',
-            kelas: 'XII IPA 1',
+            kelas: 'X IPA 1',
+            tahun_ajaran: '2024/2025',
             tipe_soal: 'Essay',
             jenis_asesmen: 'pretest',
             waktu_mulai: '2025-06-02T08:00:00Z',
@@ -88,6 +91,7 @@ vi.mock('../../lib/api', () => ({
         }
         return Promise.resolve(mockHistoryData);
     }),
+    getMediaUrl: vi.fn((val) => val || null),
 }));
 
 // Mock DashboardLayout
@@ -187,5 +191,27 @@ describe('SiswaCbtHistoryPage', () => {
         expect(screen.getByText('Laporan Analisis Diagnostik AI')).toBeInTheDocument();
         expect(screen.getByText('Pemahaman dasar aritmatika siswa sangat baik.')).toBeInTheDocument();
         expect(screen.getByText('Perlu latihan soal cerita yang lebih kompleks.')).toBeInTheDocument();
+    });
+
+    it('filters CBT history and updates stats by Tahun Ajaran', async () => {
+        render(<SiswaCbtHistoryPage session={mockSession} onLogout={() => {}} />);
+
+        await waitFor(() => {
+            expect(screen.getByText('Matematika')).toBeInTheDocument();
+            expect(screen.getByText('Fisika')).toBeInTheDocument();
+        });
+
+        expect(screen.getByTestId('stat-Total CBT')).toHaveTextContent('Total CBT: 2');
+        expect(screen.getByTestId('stat-Rata-Rata')).toHaveTextContent('Rata-Rata: 45');
+
+        // Open Tahun Ajaran filter dropdown
+        fireEvent.click(screen.getByRole('button', { name: /Semua Tahun Ajaran/i }));
+        fireEvent.click(screen.getByRole('button', { name: '2024/2025' }));
+
+        expect(screen.queryByText('Matematika')).not.toBeInTheDocument();
+        expect(screen.getByText('Fisika')).toBeInTheDocument();
+        expect(screen.getByTestId('stat-Total CBT')).toHaveTextContent('Total CBT: 1');
+        expect(screen.getByTestId('stat-Rata-Rata')).toHaveTextContent('Rata-Rata: 30');
+        expect(screen.getByTestId('stat-Tertinggi')).toHaveTextContent('Tertinggi: 30');
     });
 });
