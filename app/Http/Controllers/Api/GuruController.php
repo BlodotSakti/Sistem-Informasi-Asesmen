@@ -530,6 +530,22 @@ class GuruController extends Controller
             ->with(['kelas', 'mataPelajaran', 'detailSesiSoal.bankSoal'])
             ->findOrFail($id_sesi);
 
+        // Pastikan guru adalah pengampu kelas+mapel ATAU wali kelas dari sesi ini
+        $canView = SesiAsesmen::query()
+            ->where('id_sesi', $id_sesi)
+            ->where(function ($q) use ($guruId) {
+                $this->scopeGuruSesiAsesmen($q, $guruId);
+            })
+            ->exists();
+
+        if (!$canView) {
+            return response()->json([
+                'message' => 'Anda tidak memiliki akses untuk melihat detail sesi asesmen ini.',
+            ], 403);
+        }
+
+        $canManage = $this->isGuruMengampuKelasDanMapel($guruId, (int) $sesi->id_kelas, (int) $sesi->id_mapel);
+
         // Get all students in this class
         $siswaAssignments = KelasSiswa::query()
             ->where('id_kelas', $sesi->id_kelas)
@@ -728,6 +744,8 @@ class GuruController extends Controller
                 'distribusi_paket' => (bool) $sesi->distribusi_paket,
                 'acak_soal' => (bool) $sesi->acak_soal,
                 'multi_paket_aktif' => $sesi->isMultiPaketAktif(),
+                'can_manage' => $canManage,
+                'is_wali_readonly' => !$canManage,
                 // Komposisi soal per paket (urutan master) untuk dokumen unduhan
                 'paket_groups' => collect($sesi->paketGroups())->map(fn ($g) => [
                     'nama' => $g['nama'],
@@ -760,7 +778,11 @@ class GuruController extends Controller
             ->with(['kelas', 'mataPelajaran', 'detailSesiSoal.bankSoal'])
             ->findOrFail($id_sesi);
 
-        $this->ensureGuruMengampuMapel($guruId, (int) $sesi->id_mapel);
+        $this->ensureGuruBolehKelolaSesi(
+            $guruId,
+            $sesi,
+            'Dokumen soal PDF hanya dapat diunduh oleh guru pengampu mata pelajaran terkait.'
+        );
 
         $withKunci = $request->boolean('kunci');
 
@@ -858,6 +880,14 @@ class GuruController extends Controller
 
     public function updateSkorJawaban(Request $request, int $id_sesi, int $id_detail, int $id_siswa): JsonResponse
     {
+        $guruId = $request->user()->guru->id_guru;
+        $sesi = SesiAsesmen::findOrFail($id_sesi);
+        $this->ensureGuruBolehKelolaSesi(
+            $guruId,
+            $sesi,
+            'Anda tidak memiliki izin untuk mengubah skor jawaban pada mata pelajaran guru lain (Mode Pantau Wali Kelas).'
+        );
+
         $request->validate([
             'skor' => ['required', 'numeric', 'min:0'],
         ]);
@@ -916,7 +946,13 @@ class GuruController extends Controller
 
     public function validasiNilai(Request $request, int $id_sesi, int $id_siswa): JsonResponse
     {
+        $guruId = $request->user()->guru->id_guru;
         $sesi = SesiAsesmen::findOrFail($id_sesi);
+        $this->ensureGuruBolehKelolaSesi(
+            $guruId,
+            $sesi,
+            'Anda tidak memiliki izin untuk memvalidasi nilai pada mata pelajaran guru lain (Mode Pantau Wali Kelas).'
+        );
         $siswa = \App\Models\Siswa::findOrFail($id_siswa);
 
         $detailIds = $sesi->detailSesiSoal->pluck('id_detail');
@@ -953,14 +989,28 @@ class GuruController extends Controller
     {
         $guruId = $request->user()->guru->id_guru;
 
+        $managedPairs = PenugasanPembelajaran::query()
+            ->where('id_guru', $guruId)
+            ->where('is_aktif', true)
+            ->get(['id_kelas', 'id_mapel'])
+            ->mapWithKeys(fn ($p) => ["{$p->id_kelas}:{$p->id_mapel}" => true])
+            ->all();
+
         $query = SesiAsesmen::query()->with(['kelas', 'mataPelajaran', 'detailSesiSoal']);
         $this->scopeGuruSesiAsesmen($query, $guruId);
 
-        return response()->json(
-            $query->latest('waktu_mulai')
-                ->latest('id_sesi')
-                ->paginate(15)
-        );
+        $paginator = $query->latest('waktu_mulai')
+            ->latest('id_sesi')
+            ->paginate(15);
+
+        $paginator->getCollection()->transform(function (SesiAsesmen $sesi) use ($managedPairs) {
+            $canManage = isset($managedPairs["{$sesi->id_kelas}:{$sesi->id_mapel}"]);
+            $sesi->setAttribute('can_manage', $canManage);
+            $sesi->setAttribute('is_wali_readonly', !$canManage);
+            return $sesi;
+        });
+
+        return response()->json($paginator);
     }
 
     public function sesiAsesmenStore(Request $request): JsonResponse
@@ -1187,7 +1237,15 @@ class GuruController extends Controller
 
     public function sesiAsesmenUpdate(Request $request, int $id_sesi): JsonResponse
     {
+        $guruId = $request->user()->guru->id_guru;
         $sesi = SesiAsesmen::findOrFail($id_sesi);
+
+        // Pastikan guru memang pengampu kelas & mapel asli sesi sebelum mengizinkan edit
+        $this->ensureGuruBolehKelolaSesi(
+            $guruId,
+            $sesi,
+            'Anda tidak memiliki izin untuk mengubah jadwal CBT mata pelajaran guru lain (Mode Pantau Wali Kelas).'
+        );
 
         $data = $request->validate([
             'id_kelas' => ['required', 'integer', 'exists:kelas,id_kelas'],
@@ -1266,9 +1324,16 @@ class GuruController extends Controller
         return response()->json($sesiAsesmen);
     }
 
-    public function sesiAsesmenDestroy(int $id_sesi): JsonResponse
+    public function sesiAsesmenDestroy(Request $request, int $id_sesi): JsonResponse
     {
+        $guruId = $request->user()->guru->id_guru;
         $sesi = SesiAsesmen::findOrFail($id_sesi);
+
+        $this->ensureGuruBolehKelolaSesi(
+            $guruId,
+            $sesi,
+            'Anda tidak memiliki izin untuk menghapus jadwal CBT mata pelajaran guru lain (Mode Pantau Wali Kelas).'
+        );
 
         try {
             $sesi->delete();
@@ -1785,16 +1850,31 @@ class GuruController extends Controller
         }
     }
 
-    protected function ensureGuruMengampuKelasDanMapel(int $guruId, int $idKelas, int $idMapel): void
+    protected function isGuruMengampuKelasDanMapel(int $guruId, int $idKelas, int $idMapel): bool
     {
-        $exists = PenugasanPembelajaran::query()
+        return PenugasanPembelajaran::query()
             ->where('id_guru', $guruId)
             ->where('id_kelas', $idKelas)
             ->where('id_mapel', $idMapel)
             ->where('is_aktif', true)
             ->exists();
+    }
 
-        if (!$exists) {
+    protected function ensureGuruBolehKelolaSesi(
+        int $guruId,
+        SesiAsesmen $sesi,
+        string $message = 'Anda hanya memiliki akses pantau (read-only) untuk jadwal CBT mata pelajaran guru lain.'
+    ): void {
+        if (!$this->isGuruMengampuKelasDanMapel($guruId, (int) $sesi->id_kelas, (int) $sesi->id_mapel)) {
+            abort(response()->json([
+                'message' => $message,
+            ], 403));
+        }
+    }
+
+    protected function ensureGuruMengampuKelasDanMapel(int $guruId, int $idKelas, int $idMapel): void
+    {
+        if (!$this->isGuruMengampuKelasDanMapel($guruId, $idKelas, $idMapel)) {
             abort(response()->json([
                 'message' => 'Guru belum ditugaskan untuk kelas dan mata pelajaran tersebut.',
             ], 422));

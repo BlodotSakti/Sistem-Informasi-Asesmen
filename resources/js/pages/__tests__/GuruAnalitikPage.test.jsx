@@ -141,5 +141,96 @@ describe('GuruAnalitikPage', () => {
         expect(screen.getByText('81')).toBeInTheDocument(); // rata-rata (70 + 82 + 91) / 3 = 81
         expect(screen.getByText(/Rekam jejak nilai longitudinal lintas kelas \(X–XII\)/i)).toBeInTheDocument();
         expect(screen.getByText('Kelemahan di trigonometri kelas X.')).toBeInTheDocument();
+        // Hanya 1 mapel (Matematika) -> dropdown filter mapel tidak ditampilkan
+        expect(screen.queryByLabelText('Filter Mata Pelajaran')).not.toBeInTheDocument();
+    });
+
+    it('shows adaptive subject filter dropdown when trend data has >1 subjects, filters chart & stats, and resets on scope change', async () => {
+        const multiMapelKelas = {
+            scope: 'kelas',
+            tren_nilai: [
+                { point_key: 'a1', name: '28/08/26 - Informatika', value: 100, full_name: 'Ujian', tipe_soal: 'UH', nama_kelas: 'XII IPA 1', tahun_ajaran: '2026/2027', nama_mapel: 'Informatika', tanggal: '28/08/26' },
+                { point_key: 'a2', name: '14/10/26 - Informatika', value: 60, full_name: 'Ujian', tipe_soal: 'UTS', nama_kelas: 'XII IPA 1', tahun_ajaran: '2026/2027', nama_mapel: 'Informatika', tanggal: '14/10/26' },
+                { point_key: 'a3', name: '03/11/26 - Informatika', value: 80, full_name: 'Ujian', tipe_soal: 'UAS', nama_kelas: 'XII IPA 1', tahun_ajaran: '2026/2027', nama_mapel: 'Informatika', tanggal: '03/11/26' },
+                { point_key: 'a4', name: '10/12/26 - Biologi', value: 92, full_name: 'Ujian', tipe_soal: 'UH', nama_kelas: 'XII IPA 1', tahun_ajaran: '2026/2027', nama_mapel: 'Biologi', tanggal: '10/12/26' },
+            ],
+            riwayat_kelas_siswa: mockAnalyticsKelas.riwayat_kelas_siswa,
+            diagnostik_siswa: null,
+            ketuntasan: mockAnalyticsKelas.ketuntasan,
+        };
+
+        const multiMapelSemua = {
+            scope: 'semua',
+            tren_nilai: [
+                { point_key: 's1', name: '[X IPA 1] 10/10/24 - Informatika', value: 70, full_name: 'Ujian', tipe_soal: 'UH', nama_kelas: 'X IPA 1', tahun_ajaran: '2024/2025', nama_mapel: 'Informatika', tanggal: '10/10/24' },
+                { point_key: 's2', name: '[XII IPA 1] 03/11/26 - Informatika', value: 90, full_name: 'Ujian', tipe_soal: 'UAS', nama_kelas: 'XII IPA 1', tahun_ajaran: '2026/2027', nama_mapel: 'Informatika', tanggal: '03/11/26' },
+                { point_key: 's3', name: '[XII IPA 1] 10/12/26 - Biologi', value: 92, full_name: 'Ujian', tipe_soal: 'UH', nama_kelas: 'XII IPA 1', tahun_ajaran: '2026/2027', nama_mapel: 'Biologi', tanggal: '10/12/26' },
+            ],
+            riwayat_kelas_siswa: mockAnalyticsKelas.riwayat_kelas_siswa,
+            diagnostik_siswa: [],
+            ketuntasan: mockAnalyticsKelas.ketuntasan,
+        };
+
+        apiFetch.mockImplementation((url) => {
+            if (url.includes('scope=semua')) {
+                return Promise.resolve(multiMapelSemua);
+            }
+            return Promise.resolve(multiMapelKelas);
+        });
+
+        render(<GuruAnalitikPage session={mockSession} onLogout={() => {}} />);
+
+        // Select Kelas & Siswa
+        fireEvent.click(screen.getByRole('button', { name: /-- Pilih Kelas --/i }));
+        fireEvent.click(screen.getByRole('button', { name: 'XII IPA 1' }));
+        fireEvent.click(screen.getByRole('button', { name: /-- Semua Siswa --/i }));
+        fireEvent.click(screen.getByRole('button', { name: 'Budi Longitudinal' }));
+
+        await waitFor(() => {
+            expect(screen.getByTestId('tren-chart')).toHaveAttribute('data-count', '4');
+        });
+
+        // Adaptive filter appears because there are 2 distinct subjects (Biologi & Informatika)
+        const mapelButton = screen.getByRole('button', { name: 'Filter Mata Pelajaran' });
+        expect(mapelButton).toBeInTheDocument();
+        expect(mapelButton).toHaveTextContent('Semua Mata Pelajaran');
+        expect(mapelButton).toHaveTextContent('4');
+
+        // Open custom dropdown and verify options & counts
+        fireEvent.click(mapelButton);
+        expect(screen.getByRole('listbox', { name: 'Daftar Mata Pelajaran' })).toBeInTheDocument();
+        expect(screen.getByRole('option', { name: /Semua Mata Pelajaran/i })).toHaveAttribute('aria-selected', 'true');
+        expect(screen.getByRole('option', { name: /Biologi/i })).toHaveTextContent('1');
+        expect(screen.getByRole('option', { name: /Informatika/i })).toHaveTextContent('3');
+
+        // Filter to Informatika -> 3 points, avg (100+60+80)/3 = 80
+        fireEvent.click(screen.getByRole('option', { name: /Informatika/i }));
+        expect(screen.queryByRole('listbox')).not.toBeInTheDocument();
+        expect(mapelButton).toHaveTextContent('Informatika');
+        expect(screen.getByTestId('tren-chart')).toHaveAttribute('data-count', '3');
+        expect(screen.getByTestId('tren-chart')).toHaveAttribute('data-keys', 'a1,a2,a3');
+        expect(screen.getByText('80')).toBeInTheDocument();
+        expect(screen.getByText(/mata pelajaran Informatika/i)).toBeInTheDocument();
+
+        // Filter to Biologi -> 1 point, score 92
+        fireEvent.click(mapelButton);
+        fireEvent.click(screen.getByRole('option', { name: /Biologi/i }));
+        expect(mapelButton).toHaveTextContent('Biologi');
+        expect(screen.getByTestId('tren-chart')).toHaveAttribute('data-count', '1');
+        expect(screen.getByTestId('tren-chart')).toHaveAttribute('data-keys', 'a4');
+        expect(screen.getAllByText('92').length).toBeGreaterThanOrEqual(3); // rata-rata, tertinggi, terendah
+
+        // Escape closes opened dropdown cleanly
+        fireEvent.click(mapelButton);
+        expect(screen.getByRole('listbox')).toBeInTheDocument();
+        fireEvent.keyDown(document, { key: 'Escape' });
+        expect(screen.queryByRole('listbox')).not.toBeInTheDocument();
+
+        // Switch scope to Semua Kelas -> filter resets automatically back to Semua Mata Pelajaran (3 total points)
+        fireEvent.click(screen.getByRole('button', { name: /Semua Kelas \/ Riwayat X–XII/i }));
+        await waitFor(() => {
+            expect(screen.getByTestId('tren-chart')).toHaveAttribute('data-count', '3');
+        });
+        expect(screen.getByRole('button', { name: 'Filter Mata Pelajaran' })).toHaveTextContent('Semua Mata Pelajaran');
     });
 });

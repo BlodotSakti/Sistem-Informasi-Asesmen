@@ -374,6 +374,168 @@ class GuruWorkspaceTest extends TestCase
         ]);
     }
 
+    public function test_wali_kelas_is_readonly_for_other_teacher_cbt_session_but_can_monitor_and_unlock(): void
+    {
+        $waliUser = $this->makeUser('guru', 'guru_wali_ro', 'Wali Kelas Biologi', ['nip' => '198801012026010901']);
+        $mapelUser = $this->makeUser('guru', 'guru_inf_ro', 'Guru Informatika', ['nip' => '198801012026010902']);
+        $outsiderUser = $this->makeUser('guru', 'guru_luar_ro', 'Guru Kelas Lain', ['nip' => '198801012026010903']);
+        $siswaUser = $this->makeUser('siswa', 'siswa_ro', 'Siswa Kelas XI 3', ['nisn' => '9988776655']);
+
+        $mapelBiologi = MataPelajaran::create(['nama_mapel' => 'Biologi', 'tingkat' => 'XI']);
+        $mapelInformatika = MataPelajaran::create(['nama_mapel' => 'Informatika', 'tingkat' => 'XI']);
+
+        $kelas = Kelas::create([
+            'id_guru_wali' => $waliUser->guru->id_guru,
+            'nama_kelas' => 'XI 3 Chaniago',
+            'tahun_ajaran' => '2026/2027',
+        ]);
+
+        KelasSiswa::create([
+            'id_kelas' => $kelas->id_kelas,
+            'id_siswa' => $siswaUser->siswa->id_siswa,
+            'tahun_ajaran' => '2026/2027',
+            'is_aktif' => true,
+            'tanggal_masuk' => now()->subMonth(),
+        ]);
+
+        PenugasanPembelajaran::create([
+            'id_kelas' => $kelas->id_kelas,
+            'id_mapel' => $mapelBiologi->id_mapel,
+            'id_guru' => $waliUser->guru->id_guru,
+            'tahun_ajaran' => '2026/2027',
+            'is_aktif' => true,
+        ]);
+
+        PenugasanPembelajaran::create([
+            'id_kelas' => $kelas->id_kelas,
+            'id_mapel' => $mapelInformatika->id_mapel,
+            'id_guru' => $mapelUser->guru->id_guru,
+            'tahun_ajaran' => '2026/2027',
+            'is_aktif' => true,
+        ]);
+
+        $soalInf = \App\Models\BankSoal::create([
+            'created_by' => $mapelUser->id_pengguna,
+            'id_mapel' => $mapelInformatika->id_mapel,
+            'isi_soal' => 'Jelaskan apa itu CPU?',
+            'jenis_soal' => 'esai',
+            'opsi_jawaban' => [],
+            'kunci_jawaban' => 'Unit pemrosesan pusat komputer',
+            'topik_materi' => 'Hardware',
+            'level_kognitif' => 'C2',
+        ]);
+
+        $sesiInf = \App\Models\SesiAsesmen::create([
+            'id_kelas' => $kelas->id_kelas,
+            'id_mapel' => $mapelInformatika->id_mapel,
+            'jenis_asesmen' => 'ujian',
+            'tipe_soal' => 'Ujian Informatika',
+            'waktu_mulai' => now()->subHour(),
+            'waktu_selesai' => now()->addHour(),
+            'durasi_menit' => 60,
+        ]);
+
+        $detailInf = \App\Models\DetailSesiSoal::create([
+            'id_sesi' => $sesiInf->id_sesi,
+            'id_soal' => $soalInf->id_soal,
+            'bobot_nilai' => 100,
+        ]);
+
+        \App\Models\JawabanSiswa::create([
+            'id_siswa' => $siswaUser->siswa->id_siswa,
+            'id_detail' => $detailInf->id_detail,
+            'teks_jawaban' => 'Otak komputer',
+            'is_correct' => true,
+            'skor_diperoleh' => 80,
+        ]);
+
+        \App\Models\LogPelanggaranCbt::create([
+            'id_sesi' => $sesiInf->id_sesi,
+            'id_siswa' => $siswaUser->siswa->id_siswa,
+            'jenis_pelanggaran' => 'tab_switch',
+            'keterangan' => 'Berpindah tab',
+            'is_resolved' => false,
+        ]);
+
+        $waliToken = $this->loginToken('guru_wali_ro');
+        $mapelToken = $this->loginToken('guru_inf_ro');
+        $outsiderToken = $this->loginToken('guru_luar_ro');
+
+        // 1. Wali kelas melihat sesi di daftar & detail dalam mode pantau (can_manage = false)
+        app('auth')->forgetGuards();
+        $listRes = $this->withToken($waliToken)->getJson('/api/guru/sesi-asesmen');
+        $listRes->assertOk();
+        $listRes->assertJsonPath('data.0.id_sesi', $sesiInf->id_sesi);
+        $listRes->assertJsonPath('data.0.can_manage', false);
+        $listRes->assertJsonPath('data.0.is_wali_readonly', true);
+
+        app('auth')->forgetGuards();
+        $detailWali = $this->withToken($waliToken)->getJson("/api/guru/sesi-asesmen/{$sesiInf->id_sesi}/detail");
+        $detailWali->assertOk();
+        $detailWali->assertJsonPath('sesi.can_manage', false);
+
+        // 2. Wali kelas tetap bisa memantau log pelanggaran & membuka kunci siswa
+        app('auth')->forgetGuards();
+        $this->withToken($waliToken)->getJson("/api/guru/sesi-asesmen/{$sesiInf->id_sesi}/log-pelanggaran")->assertOk();
+        app('auth')->forgetGuards();
+        $this->withToken($waliToken)->postJson("/api/guru/sesi-asesmen/{$sesiInf->id_sesi}/unlock/{$siswaUser->siswa->id_siswa}")->assertOk();
+
+        // 3. Wali kelas DITOLAK (403) untuk edit (termasuk mencoba alihkan ke mapel Biologi), hapus, ubah skor, validasi, & unduh PDF
+        app('auth')->forgetGuards();
+        $this->withToken($waliToken)->patchJson("/api/guru/sesi-asesmen/{$sesiInf->id_sesi}", [
+            'id_kelas' => $kelas->id_kelas,
+            'id_mapel' => $mapelBiologi->id_mapel,
+            'tipe_soal' => 'Dibajak',
+            'jenis_asesmen' => 'ujian',
+            'waktu_mulai' => now()->addHour()->toIso8601String(),
+            'waktu_selesai' => now()->addHours(2)->toIso8601String(),
+            'durasi_menit' => 60,
+            'soal' => [['id_soal' => $soalInf->id_soal, 'bobot_nilai' => 100]],
+        ])->assertForbidden();
+
+        app('auth')->forgetGuards();
+        $this->withToken($waliToken)->deleteJson("/api/guru/sesi-asesmen/{$sesiInf->id_sesi}")->assertForbidden();
+        $this->assertDatabaseHas('sesi_asesmen', ['id_sesi' => $sesiInf->id_sesi]);
+
+        app('auth')->forgetGuards();
+        $this->withToken($waliToken)->putJson("/api/guru/sesi-asesmen/{$sesiInf->id_sesi}/jawaban/{$detailInf->id_detail}/siswa/{$siswaUser->siswa->id_siswa}/score", [
+            'skor' => 50,
+        ])->assertForbidden();
+
+        app('auth')->forgetGuards();
+        $this->withToken($waliToken)->postJson("/api/guru/sesi-asesmen/{$sesiInf->id_sesi}/validasi-nilai/{$siswaUser->siswa->id_siswa}")->assertForbidden();
+
+        app('auth')->forgetGuards();
+        $this->withToken($waliToken)->get("/api/guru/sesi-asesmen/{$sesiInf->id_sesi}/export-soal-pdf")->assertForbidden();
+
+        // 4. Guru luar yang bukan wali & bukan pengampu DITOLAK (403) melihat detail
+        app('auth')->forgetGuards();
+        $this->withToken($outsiderToken)->getJson("/api/guru/sesi-asesmen/{$sesiInf->id_sesi}/detail")->assertForbidden();
+
+        // 5. Guru pengampu Informatika tetap memiliki akses penuh (can_manage = true, ubah skor & edit berhasil)
+        app('auth')->forgetGuards();
+        $detailPengampu = $this->withToken($mapelToken)->getJson("/api/guru/sesi-asesmen/{$sesiInf->id_sesi}/detail");
+        $detailPengampu->assertOk();
+        $detailPengampu->assertJsonPath('sesi.can_manage', true);
+
+        app('auth')->forgetGuards();
+        $this->withToken($mapelToken)->putJson("/api/guru/sesi-asesmen/{$sesiInf->id_sesi}/jawaban/{$detailInf->id_detail}/siswa/{$siswaUser->siswa->id_siswa}/score", [
+            'skor' => 95,
+        ])->assertOk();
+
+        app('auth')->forgetGuards();
+        $this->withToken($mapelToken)->patchJson("/api/guru/sesi-asesmen/{$sesiInf->id_sesi}", [
+            'id_kelas' => $kelas->id_kelas,
+            'id_mapel' => $mapelInformatika->id_mapel,
+            'tipe_soal' => 'Ujian Informatika Revisi',
+            'jenis_asesmen' => 'ujian',
+            'waktu_mulai' => now()->addHour()->toIso8601String(),
+            'waktu_selesai' => now()->addHours(2)->toIso8601String(),
+            'durasi_menit' => 60,
+            'soal' => [['id_soal' => $soalInf->id_soal, 'bobot_nilai' => 100]],
+        ])->assertOk();
+    }
+
     protected function loginToken(string $username): string
     {
         return $this->postJson('/api/auth/login', [

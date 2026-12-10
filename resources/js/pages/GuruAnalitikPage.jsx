@@ -97,9 +97,12 @@ export default function GuruAnalitikPage({ session, onLogout }) {
     const [selectedKelas, setSelectedKelas] = useState('');
     const [selectedSiswa, setSelectedSiswa] = useState('');
     const [trenScope, setTrenScope] = useState('kelas');
+    const [selectedTrenMapel, setSelectedTrenMapel] = useState('ALL');
+    const [trenMapelOpen, setTrenMapelOpen] = useState(false);
     const [kelasOpen, setKelasOpen] = useState(false);
     const [siswaOpen, setSiswaOpen] = useState(false);
     const requestIdRef = useRef(0);
+    const trenMapelDropdownRef = useRef(null);
     
     const [analyticsData, setAnalyticsData] = useState(null);
     const [analyticsLoading, setAnalyticsLoading] = useState(false);
@@ -108,6 +111,33 @@ export default function GuruAnalitikPage({ session, onLogout }) {
     const [isEditingKkm, setIsEditingKkm] = useState(null); // id_penugasan
     const [kkmValue, setKkmValue] = useState(75);
     const [popup, setPopup] = useState(null);
+
+    useEffect(() => {
+        setSelectedTrenMapel('ALL');
+        setTrenMapelOpen(false);
+    }, [selectedKelas, selectedSiswa, trenScope]);
+
+    useEffect(() => {
+        if (!trenMapelOpen) return;
+        const handlePointerDown = (event) => {
+            if (trenMapelDropdownRef.current && !trenMapelDropdownRef.current.contains(event.target)) {
+                setTrenMapelOpen(false);
+            }
+        };
+        const handleKeyDown = (event) => {
+            if (event.key === 'Escape') {
+                setTrenMapelOpen(false);
+            }
+        };
+        document.addEventListener('mousedown', handlePointerDown);
+        document.addEventListener('touchstart', handlePointerDown);
+        document.addEventListener('keydown', handleKeyDown);
+        return () => {
+            document.removeEventListener('mousedown', handlePointerDown);
+            document.removeEventListener('touchstart', handlePointerDown);
+            document.removeEventListener('keydown', handleKeyDown);
+        };
+    }, [trenMapelOpen]);
 
     useEffect(() => {
         if (selectedKelas) {
@@ -172,14 +202,46 @@ export default function GuruAnalitikPage({ session, onLogout }) {
             .filter(item => String(item.sesi_asesmen?.id_kelas) === String(selectedKelas) && (!selectedSiswa || String(item.id_siswa) === String(selectedSiswa)))
             .slice(0, 4);
 
-    const trenChartData = useMemo(() => {
+    const rawTrenChartData = useMemo(() => {
         const raw = analyticsData?.tren_nilai || [];
         return raw.map((item, idx) => ({
             ...item,
             pointKey: item.point_key || `point_${idx}`,
             value: Number(item.value ?? 0),
+            mapelLabel: (item.nama_mapel || '').trim(),
         }));
     }, [analyticsData?.tren_nilai]);
+
+    const availableTrenMapel = useMemo(() => {
+        const mapelMap = new Map();
+        rawTrenChartData.forEach((item) => {
+            if (!item.mapelLabel) return;
+            const normKey = item.mapelLabel.toLocaleLowerCase('id-ID');
+            const existing = mapelMap.get(normKey);
+            if (existing) {
+                existing.count += 1;
+            } else {
+                mapelMap.set(normKey, { key: normKey, label: item.mapelLabel, count: 1 });
+            }
+        });
+        return Array.from(mapelMap.values()).sort((a, b) => a.label.localeCompare(b.label, 'id-ID'));
+    }, [rawTrenChartData]);
+
+    const showTrenMapelFilter = availableTrenMapel.length > 1;
+    const activeTrenMapelOption = useMemo(
+        () => (showTrenMapelFilter ? availableTrenMapel.find((m) => m.key === selectedTrenMapel) || null : null),
+        [showTrenMapelFilter, availableTrenMapel, selectedTrenMapel]
+    );
+    const effectiveSelectedTrenMapel = activeTrenMapelOption ? activeTrenMapelOption.key : 'ALL';
+
+    const trenChartData = useMemo(() => {
+        if (effectiveSelectedTrenMapel === 'ALL') {
+            return rawTrenChartData;
+        }
+        return rawTrenChartData.filter(
+            (item) => item.mapelLabel.toLocaleLowerCase('id-ID') === effectiveSelectedTrenMapel
+        );
+    }, [rawTrenChartData, effectiveSelectedTrenMapel]);
 
     const trenPointMap = useMemo(() => {
         const map = new Map();
@@ -355,38 +417,192 @@ export default function GuruAnalitikPage({ session, onLogout }) {
                             {/* Tren Nilai (if student selected) */}
                             {selectedSiswa && (
                                 <section className="rounded-2xl sm:rounded-[2.5rem] border border-[#EEDCC8]/40 bg-gradient-to-tr from-white via-white to-[#EEDCC8]/20 p-5 sm:p-8 shadow-sm lg:col-span-2 flex flex-col min-w-0">
-                                    <div className="mb-4 flex flex-col gap-4 md:flex-row md:items-start md:justify-between">
-                                        <div>
+                                    <div className="mb-4 flex flex-col gap-3 lg:flex-row lg:items-start lg:justify-between">
+                                        <div className="min-w-0">
                                             <h3 className="text-xl font-extrabold text-slate-900 tracking-tight">Tren Nilai Individu</h3>
                                             <p className="text-sm text-slate-500 mt-1">
                                                 {trenScope === 'semua'
-                                                    ? `Rekam jejak nilai longitudinal lintas kelas (X–XII) dari ${selectedStudentName || 'siswa'}.`
-                                                    : `Perkembangan nilai historis dari ${selectedStudentName || 'siswa'} pada kelas terpilih.`}
+                                                    ? activeTrenMapelOption
+                                                        ? `Rekam jejak nilai longitudinal lintas kelas (X–XII) mata pelajaran ${activeTrenMapelOption.label} dari ${selectedStudentName || 'siswa'}.`
+                                                        : `Rekam jejak nilai longitudinal lintas kelas (X–XII) dari ${selectedStudentName || 'siswa'}.`
+                                                    : activeTrenMapelOption
+                                                        ? `Perkembangan nilai historis mata pelajaran ${activeTrenMapelOption.label} dari ${selectedStudentName || 'siswa'} pada kelas terpilih.`
+                                                        : `Perkembangan nilai historis dari ${selectedStudentName || 'siswa'} pada kelas terpilih.`}
                                             </p>
                                         </div>
-                                        <div className="flex w-full sm:w-auto sm:inline-flex rounded-2xl border border-slate-200 bg-slate-100/80 p-1 self-start shrink-0" role="group" aria-label="Cakupan tren nilai">
-                                            <button
-                                                type="button"
-                                                onClick={() => setTrenScope('kelas')}
-                                                className={`flex-1 sm:flex-none rounded-xl px-3.5 py-2 text-xs font-bold transition-all ${
-                                                    trenScope === 'kelas'
-                                                        ? 'bg-primary text-white shadow-sm'
-                                                        : 'text-slate-600 hover:text-slate-900'
-                                                }`}
-                                            >
-                                                Kelas Ini
-                                            </button>
-                                            <button
-                                                type="button"
-                                                onClick={() => setTrenScope('semua')}
-                                                className={`flex-1 sm:flex-none rounded-xl px-3.5 py-2 text-xs font-bold transition-all ${
-                                                    trenScope === 'semua'
-                                                        ? 'bg-primary text-white shadow-sm'
-                                                        : 'text-slate-600 hover:text-slate-900'
-                                                }`}
-                                            >
-                                                Semua Kelas / Riwayat X–XII
-                                            </button>
+                                        <div className="flex flex-col sm:flex-row sm:flex-wrap sm:items-center gap-2.5 shrink-0">
+                                            {!analyticsLoading && showTrenMapelFilter && (
+                                                <div ref={trenMapelDropdownRef} className="relative z-30 w-full sm:w-auto sm:min-w-[225px]">
+                                                    <button
+                                                        type="button"
+                                                        id="tren-mapel-filter"
+                                                        aria-label="Filter Mata Pelajaran"
+                                                        aria-haspopup="listbox"
+                                                        aria-expanded={trenMapelOpen}
+                                                        onClick={() => {
+                                                            setTrenMapelOpen((v) => !v);
+                                                            setKelasOpen(false);
+                                                            setSiswaOpen(false);
+                                                        }}
+                                                        className={`flex w-full items-center justify-between gap-2.5 rounded-2xl border px-3.5 py-2.5 text-xs font-bold shadow-xs transition-all duration-200 cursor-pointer ${
+                                                            trenMapelOpen
+                                                                ? 'border-primary bg-primary text-white shadow-md shadow-primary/20'
+                                                                : activeTrenMapelOption
+                                                                    ? 'border-primary/40 bg-primary/5 text-primary hover:bg-primary/10'
+                                                                    : 'border-slate-200 bg-white text-slate-700 hover:border-slate-300 hover:bg-slate-50'
+                                                        }`}
+                                                    >
+                                                        <span className="flex min-w-0 items-center gap-2">
+                                                            <svg
+                                                                className={`h-4 w-4 shrink-0 ${
+                                                                    trenMapelOpen ? 'text-white/90' : activeTrenMapelOption ? 'text-primary' : 'text-slate-400'
+                                                                }`}
+                                                                fill="none"
+                                                                viewBox="0 0 24 24"
+                                                                stroke="currentColor"
+                                                            >
+                                                                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 6.253v13m0-13C10.832 5.477 9.246 5 7.5 5S4.168 5.477 3 6.253v13C4.168 18.477 5.754 18 7.5 18s3.332.477 4.5 1.253m0-13C13.168 5.477 14.754 5 16.5 5c1.747 0 3.332.477 4.5 1.253v13C19.832 18.477 18.247 18 16.5 18c-1.746 0-3.332.477-4.5 1.253" />
+                                                            </svg>
+                                                            <span className="truncate">
+                                                                {activeTrenMapelOption ? activeTrenMapelOption.label : 'Semua Mata Pelajaran'}
+                                                            </span>
+                                                        </span>
+                                                        <span className="flex shrink-0 items-center gap-1.5">
+                                                            <span
+                                                                className={`rounded-full px-2 py-0.5 text-[10px] font-extrabold ${
+                                                                    trenMapelOpen
+                                                                        ? 'bg-white/20 text-white'
+                                                                        : activeTrenMapelOption
+                                                                            ? 'bg-primary/15 text-primary'
+                                                                            : 'bg-slate-100 text-slate-600'
+                                                                }`}
+                                                            >
+                                                                {activeTrenMapelOption ? activeTrenMapelOption.count : rawTrenChartData.length}
+                                                            </span>
+                                                            <svg
+                                                                className={`h-4 w-4 shrink-0 transition-transform duration-200 ${
+                                                                    trenMapelOpen ? 'rotate-180 text-white' : activeTrenMapelOption ? 'text-primary' : 'text-slate-400'
+                                                                }`}
+                                                                fill="none"
+                                                                viewBox="0 0 24 24"
+                                                                stroke="currentColor"
+                                                            >
+                                                                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M19 9l-7 7-7-7" />
+                                                            </svg>
+                                                        </span>
+                                                    </button>
+
+                                                    {trenMapelOpen && (
+                                                        <div
+                                                            role="listbox"
+                                                            aria-label="Daftar Mata Pelajaran"
+                                                            className="absolute left-0 right-0 sm:left-auto sm:right-0 sm:min-w-[260px] sm:max-w-[320px] top-full mt-2 z-50 rounded-2xl border border-slate-200/80 bg-white shadow-2xl overflow-hidden"
+                                                        >
+                                                            <div className="border-b border-slate-100 bg-slate-50/70 px-3.5 py-2">
+                                                                <p className="text-[10px] font-bold uppercase tracking-wider text-slate-400">
+                                                                    Filter Mata Pelajaran
+                                                                </p>
+                                                            </div>
+                                                            <div className="p-1.5 max-h-60 overflow-y-auto custom-scrollbar space-y-0.5">
+                                                                <button
+                                                                    type="button"
+                                                                    role="option"
+                                                                    aria-selected={effectiveSelectedTrenMapel === 'ALL'}
+                                                                    onClick={() => {
+                                                                        setSelectedTrenMapel('ALL');
+                                                                        setTrenMapelOpen(false);
+                                                                    }}
+                                                                    className={`flex w-full items-center justify-between gap-2 rounded-xl px-3 py-2.5 text-left text-xs font-semibold transition-colors ${
+                                                                        effectiveSelectedTrenMapel === 'ALL'
+                                                                            ? 'bg-primary text-white shadow-xs'
+                                                                            : 'text-slate-700 hover:bg-slate-50'
+                                                                    }`}
+                                                                >
+                                                                    <span className="truncate">Semua Mata Pelajaran</span>
+                                                                    <span className="flex shrink-0 items-center gap-1.5">
+                                                                        <span
+                                                                            className={`rounded-full px-2 py-0.5 text-[10px] font-bold ${
+                                                                                effectiveSelectedTrenMapel === 'ALL'
+                                                                                    ? 'bg-white/20 text-white'
+                                                                                    : 'bg-slate-100 text-slate-500'
+                                                                            }`}
+                                                                        >
+                                                                            {rawTrenChartData.length}
+                                                                        </span>
+                                                                        {effectiveSelectedTrenMapel === 'ALL' && (
+                                                                            <svg className="h-3.5 w-3.5 text-white" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                                                                                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2.5} d="M5 13l4 4L19 7" />
+                                                                            </svg>
+                                                                        )}
+                                                                    </span>
+                                                                </button>
+                                                                {availableTrenMapel.map((mapel) => {
+                                                                    const isSelected = effectiveSelectedTrenMapel === mapel.key;
+                                                                    return (
+                                                                        <button
+                                                                            key={mapel.key}
+                                                                            type="button"
+                                                                            role="option"
+                                                                            aria-selected={isSelected}
+                                                                            onClick={() => {
+                                                                                setSelectedTrenMapel(mapel.key);
+                                                                                setTrenMapelOpen(false);
+                                                                            }}
+                                                                            className={`flex w-full items-center justify-between gap-2 rounded-xl px-3 py-2.5 text-left text-xs font-semibold transition-colors ${
+                                                                                isSelected
+                                                                                    ? 'bg-primary text-white shadow-xs'
+                                                                                    : 'text-slate-700 hover:bg-slate-50'
+                                                                            }`}
+                                                                        >
+                                                                            <span className="truncate">{mapel.label}</span>
+                                                                            <span className="flex shrink-0 items-center gap-1.5">
+                                                                                <span
+                                                                                    className={`rounded-full px-2 py-0.5 text-[10px] font-bold ${
+                                                                                        isSelected
+                                                                                            ? 'bg-white/20 text-white'
+                                                                                            : 'bg-slate-100 text-slate-500'
+                                                                                    }`}
+                                                                                >
+                                                                                    {mapel.count}
+                                                                                </span>
+                                                                                {isSelected && (
+                                                                                    <svg className="h-3.5 w-3.5 text-white" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                                                                                        <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2.5} d="M5 13l4 4L19 7" />
+                                                                                    </svg>
+                                                                                )}
+                                                                            </span>
+                                                                        </button>
+                                                                    );
+                                                                })}
+                                                            </div>
+                                                        </div>
+                                                    )}
+                                                </div>
+                                            )}
+                                            <div className="flex w-full sm:w-auto sm:inline-flex rounded-2xl border border-slate-200 bg-slate-100/80 p-1 self-start shrink-0" role="group" aria-label="Cakupan tren nilai">
+                                                <button
+                                                    type="button"
+                                                    onClick={() => setTrenScope('kelas')}
+                                                    className={`flex-1 sm:flex-none rounded-xl px-3.5 py-2 text-xs font-bold transition-all ${
+                                                        trenScope === 'kelas'
+                                                            ? 'bg-primary text-white shadow-sm'
+                                                            : 'text-slate-600 hover:text-slate-900'
+                                                    }`}
+                                                >
+                                                    Kelas Ini
+                                                </button>
+                                                <button
+                                                    type="button"
+                                                    onClick={() => setTrenScope('semua')}
+                                                    className={`flex-1 sm:flex-none rounded-xl px-3.5 py-2 text-xs font-bold transition-all ${
+                                                        trenScope === 'semua'
+                                                            ? 'bg-primary text-white shadow-sm'
+                                                            : 'text-slate-600 hover:text-slate-900'
+                                                    }`}
+                                                >
+                                                    Semua Kelas / Riwayat X–XII
+                                                </button>
+                                            </div>
                                         </div>
                                     </div>
 
