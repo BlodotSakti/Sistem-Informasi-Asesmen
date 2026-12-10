@@ -27,8 +27,6 @@ use Illuminate\Database\Eloquent\Relations\HasOne;
  * @property-read \Illuminate\Database\Eloquent\Collection<int, \App\Models\JawabanSiswa> $jawabanSiswa
  * @property-read int|null $jawaban_siswa_count
  * @property-read \App\Models\Pengguna $pengguna
- * @property-read \Illuminate\Database\Eloquent\Collection<int, \App\Models\RencanaBelajar> $rencanaBelajar
- * @property-read int|null $rencana_belajar_count
  * @method static \Illuminate\Database\Eloquent\Builder<static>|Siswa newModelQuery()
  * @method static \Illuminate\Database\Eloquent\Builder<static>|Siswa newQuery()
  * @method static \Illuminate\Database\Eloquent\Builder<static>|Siswa query()

@@ -73,7 +73,7 @@ class AppShellTest extends TestCase
         $pages = [
             '/siswa/dashboard',
             '/siswa/sesi-aktif',
-            '/siswa/rencana-belajar',
+            '/siswa/riwayat-pembelajaran',
             '/siswa/tren-nilai',
             '/siswa/apresiasi',
         ];

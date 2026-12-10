@@ -36,7 +36,6 @@ Route::view('/guru/laporan-diagnostik/{id}', 'app');
 Route::view('/siswa/dashboard', 'app');
 Route::view('/siswa/profil', 'app');
 Route::view('/siswa/sesi-aktif', 'app');
-Route::view('/siswa/rencana-belajar', 'app');
 Route::view('/siswa/riwayat-pembelajaran', 'app');
 Route::view('/siswa/apresiasi', 'app');
 Route::view('/siswa/tren-nilai', 'app');

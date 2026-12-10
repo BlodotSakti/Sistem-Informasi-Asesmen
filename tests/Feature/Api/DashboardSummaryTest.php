@@ -13,7 +13,6 @@ use App\Models\KelasSiswa;
 use App\Models\MataPelajaran;
 use App\Models\PenugasanPembelajaran;
 use App\Models\Pengguna;
-use App\Models\RencanaBelajar;
 use App\Models\TahunAjaran;
 use App\Models\SesiAsesmen;
 use App\Models\Siswa;
@@ -208,14 +207,6 @@ class DashboardSummaryTest extends TestCase
             'id_guru' => $guru->guru->id_guru,
             'tahun_ajaran' => '2025/2026',
             'is_aktif' => true,
-        ]);
-
-        RencanaBelajar::create([
-            'id_siswa' => $siswa->siswa->id_siswa,
-            'id_mapel' => $mapel->id_mapel,
-            'sumber' => 'manual',
-            'status' => 'direncanakan',
-            'catatan' => 'Latihan tambahan sebelum ujian',
         ]);
 
         $sesi = SesiAsesmen::create([
