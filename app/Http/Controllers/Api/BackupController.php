@@ -70,10 +70,12 @@ class BackupController extends Controller
             $sqlContent = $this->generateDatabaseDump();
 
             $zipFilename = $this->generateFilename('full') . '.zip';
-            $zipPath = storage_path('app/backups/' . $zipFilename);
+            Storage::disk('local')->makeDirectory('backups');
+            $zipPath = Storage::disk('local')->path('backups/' . $zipFilename);
 
-            if (!is_dir(storage_path('app/backups'))) {
-                mkdir(storage_path('app/backups'), 0755, true);
+            $zipDir = dirname($zipPath);
+            if (!is_dir($zipDir)) {
+                mkdir($zipDir, 0755, true);
             }
 
             $zip = new ZipArchive();
@@ -148,9 +150,8 @@ class BackupController extends Controller
 
     private function generateDatabaseDump()
     {
-        $tables = DB::select('SHOW TABLES');
-        $dbName = config('database.connections.mysql.database');
-        $key = 'Tables_in_' . $dbName;
+        $driver = DB::getDriverName();
+        $dbName = DB::getDatabaseName() ?: config('database.connections.mysql.database');
 
         $sql = "-- Database Backup\n";
         $sql .= "-- Generated: " . Carbon::now()->timezone('Asia/Jakarta')->format('Y-m-d H:i:s') . " WIB\n";
@@ -160,11 +161,34 @@ class BackupController extends Controller
         $sql .= "SET AUTOCOMMIT=0;\n";
         $sql .= "START TRANSACTION;\n\n";
 
-        foreach ($tables as $table) {
-            $tableName = $table->$key;
+        $tableSchemas = [];
+        if ($driver === 'sqlite') {
+            $tables = DB::select("SELECT name, sql FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' ORDER BY name");
+            foreach ($tables as $table) {
+                $tableSchemas[] = [
+                    'name' => $table->name,
+                    'create' => $table->sql ?? '',
+                ];
+            }
+        } else {
+            $tables = DB::select('SHOW TABLES');
+            foreach ($tables as $table) {
+                $tableValues = array_values((array) $table);
+                $tableName = $tableValues[0] ?? null;
+                if (!$tableName) {
+                    continue;
+                }
+                $createResult = DB::select("SHOW CREATE TABLE `{$tableName}`");
+                $tableSchemas[] = [
+                    'name' => $tableName,
+                    'create' => $createResult[0]->{'Create Table'} ?? '',
+                ];
+            }
+        }
 
-            $createResult = DB::select("SHOW CREATE TABLE `{$tableName}`");
-            $createSql = $createResult[0]->{'Create Table'} ?? '';
+        foreach ($tableSchemas as $tableMeta) {
+            $tableName = $tableMeta['name'];
+            $createSql = $tableMeta['create'];
 
             $sql .= "-- ----------------------------\n";
             $sql .= "-- Table structure for `{$tableName}`\n";
