@@ -2,7 +2,16 @@ import { render, screen, fireEvent, waitFor } from '@testing-library/react';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import SiswaCbtPage from '../SiswaCbtPage';
 
-const mockSession = { token: 'mock-token' };
+const mockSession = {
+    token: 'mock-token',
+    user: {
+        id_pengguna: 10,
+        role: 'siswa',
+        profile: { id_siswa: 77 },
+    },
+};
+
+const STORAGE_KEY = 'cbt-jawaban-77-1';
 
 const mockFetchData = {
     sesi: {
@@ -12,7 +21,7 @@ const mockFetchData = {
         durasi_menit: 60,
         mata_pelajaran: 'Matematika',
         jenis_asesmen: 'Ujian Akhir Semester',
-        tipe_soal: 'Campuran'
+        tipe_soal: 'Campuran',
     },
     soal: [
         {
@@ -20,16 +29,16 @@ const mockFetchData = {
             jenis_soal: 'pilihan_ganda',
             isi_soal: 'Berapa 1 + 1?',
             opsi_jawaban: ['1', '2', '3', '4'],
-            bobot_nilai: 10
+            bobot_nilai: 10,
         },
         {
             id_detail: 102,
-            jenis_soal: 'essay',
+            jenis_soal: 'esai',
             isi_soal: 'Jelaskan teori relativitas',
-            bobot_nilai: 20
-        }
+            bobot_nilai: 20,
+        },
     ],
-    jawaban_tersimpan: []
+    jawaban_tersimpan: [],
 };
 
 const mockSubmitResponse = {
@@ -55,13 +64,13 @@ const mockSubmitResponse = {
         {
             id_detail: 102,
             isi_soal: 'Jelaskan teori relativitas',
-            jenis_soal: 'essay',
+            jenis_soal: 'esai',
             jawaban_siswa: 'E=mc^2',
             kunci_jawaban: '',
             is_correct: false,
             bobot_nilai: 20,
             skor_diperoleh: 0,
-        }
+        },
     ],
     analisis_diagnostik: {
         id_analisis: 1,
@@ -80,37 +89,70 @@ const mockSubmitResponse = {
     },
 };
 
+async function enterExamMode() {
+    await waitFor(() => {
+        expect(screen.getByText('Mode Keamanan Ujian')).toBeInTheDocument();
+    });
+    fireEvent.click(screen.getByRole('button', { name: /Saya Mengerti, Mulai Ujian/i }));
+    await waitFor(() => {
+        expect(screen.getByText('Berapa 1 + 1?')).toBeInTheDocument();
+    });
+}
+
+async function submitExamViaUi() {
+    fireEvent.click(screen.getByRole('button', { name: /Kumpulkan Jawaban/i }));
+    await waitFor(() => {
+        expect(screen.getByRole('button', { name: /Selesai Ujian/i })).toBeInTheDocument();
+    });
+    fireEvent.click(screen.getByRole('button', { name: /Selesai Ujian/i }));
+    await waitFor(() => {
+        expect(screen.getByText('Akhiri Ujian?')).toBeInTheDocument();
+    });
+    fireEvent.click(screen.getByRole('button', { name: /Ya, Kumpulkan/i }));
+    await waitFor(() => {
+        expect(screen.getByText('Ujian Selesai!')).toBeInTheDocument();
+    });
+}
+
 describe('SiswaCbtPage Component', () => {
     beforeEach(() => {
         vi.clearAllMocks();
         localStorage.clear();
+        sessionStorage.clear();
+        document.documentElement.requestFullscreen = vi.fn().mockResolvedValue(undefined);
+
         global.fetch = vi.fn((url) => {
-            if (url.includes('/save-answer')) {
+            const urlStr = String(url);
+            if (urlStr.includes('/save-answer')) {
                 return Promise.resolve({
                     ok: true,
-                    json: () => Promise.resolve({ message: 'Jawaban tersimpan' })
+                    json: () => Promise.resolve({ message: 'Jawaban tersimpan' }),
                 });
             }
-            if (url.includes('/submit')) {
+            if (urlStr.includes('/submit')) {
                 return Promise.resolve({
                     ok: true,
-                    json: () => Promise.resolve(mockSubmitResponse)
+                    json: () => Promise.resolve(mockSubmitResponse),
+                });
+            }
+            if (urlStr.includes('/log-pelanggaran')) {
+                return Promise.resolve({
+                    ok: true,
+                    json: () => Promise.resolve({ message: 'Logged' }),
                 });
             }
             return Promise.resolve({
                 ok: true,
-                json: () => Promise.resolve(mockFetchData)
+                json: () => Promise.resolve(mockFetchData),
             });
         });
 
         global.alert = vi.fn();
-        global.confirm = vi.fn(() => true);
-        delete window.location;
-        window.location = { replace: vi.fn() };
     });
 
     afterEach(() => {
         localStorage.clear();
+        sessionStorage.clear();
     });
 
     it('renders loading state initially', () => {
@@ -118,12 +160,10 @@ describe('SiswaCbtPage Component', () => {
         expect(screen.getByText(/Memuat Soal Ujian.../i)).toBeInTheDocument();
     });
 
-    it('renders questions and allows answering', async () => {
+    it('renders questions and allows answering after accepting exam security mode', async () => {
         render(<SiswaCbtPage session={mockSession} idSesi={1} onLogout={() => {}} />);
 
-        await waitFor(() => {
-            expect(screen.getByText('Berapa 1 + 1?')).toBeInTheDocument();
-        });
+        await enterExamMode();
 
         const option2 = screen.getByDisplayValue('2');
         fireEvent.click(option2);
@@ -141,111 +181,59 @@ describe('SiswaCbtPage Component', () => {
         expect(textarea.value).toBe('E=mc^2');
     });
 
-    it('saves answers to localStorage when answering', async () => {
+    it('saves answers to student-scoped localStorage when answering', async () => {
         render(<SiswaCbtPage session={mockSession} idSesi={1} onLogout={() => {}} />);
 
-        await waitFor(() => {
-            expect(screen.getByText('Berapa 1 + 1?')).toBeInTheDocument();
-        });
+        await enterExamMode();
 
         const option2 = screen.getByDisplayValue('2');
         fireEvent.click(option2);
 
-        // Check localStorage was updated
         await waitFor(() => {
-            const stored = JSON.parse(localStorage.getItem('cbt-jawaban-1') || '{}');
+            const stored = JSON.parse(localStorage.getItem(STORAGE_KEY) || '{}');
             expect(stored['101']).toBe('2');
         });
     });
 
-    it('restores answers from localStorage on mount', async () => {
-        // Pre-populate localStorage
-        localStorage.setItem('cbt-jawaban-1', JSON.stringify({ '101': '3' }));
+    it('restores answers from student-scoped localStorage on mount', async () => {
+        localStorage.setItem(STORAGE_KEY, JSON.stringify({ '101': '3' }));
 
         render(<SiswaCbtPage session={mockSession} idSesi={1} onLogout={() => {}} />);
 
-        await waitFor(() => {
-            expect(screen.getByText('Berapa 1 + 1?')).toBeInTheDocument();
-        });
+        await enterExamMode();
 
-        // Option '3' should be selected from localStorage
         const option3 = screen.getByDisplayValue('3');
         expect(option3).toBeChecked();
     });
 
-    it('shows result screen after submit', async () => {
+    it('shows result screen after submit via confirmation modal', async () => {
         render(<SiswaCbtPage session={mockSession} idSesi={1} onLogout={() => {}} />);
 
-        await waitFor(() => {
-            expect(screen.getByText('Kumpulkan Jawaban')).toBeInTheDocument();
-        });
+        await enterExamMode();
+        await submitExamViaUi();
 
-        const kumpulButton = screen.getByText('Kumpulkan Jawaban');
-        fireEvent.click(kumpulButton);
-
-        await waitFor(() => {
-            expect(screen.getByText('Selesai Ujian')).toBeInTheDocument();
-        });
-
-        const finishButton = screen.getByText('Selesai Ujian');
-        fireEvent.click(finishButton);
-
-        expect(global.confirm).toHaveBeenCalled();
-
-        await waitFor(() => {
-            expect(screen.getByText('Ujian Selesai!')).toBeInTheDocument();
-        });
-
-        // Check score display
         expect(screen.getByText('33.33%')).toBeInTheDocument();
-        expect(screen.getByText('10.00')).toBeInTheDocument(); // total_skor
+        expect(screen.getByText('10.00')).toBeInTheDocument();
         expect(screen.getByText('Kembali ke Dashboard')).toBeInTheDocument();
     });
 
     it('clears localStorage after successful submit', async () => {
-        localStorage.setItem('cbt-jawaban-1', JSON.stringify({ '101': '2' }));
+        localStorage.setItem(STORAGE_KEY, JSON.stringify({ '101': '2' }));
 
         render(<SiswaCbtPage session={mockSession} idSesi={1} onLogout={() => {}} />);
 
-        await waitFor(() => {
-            expect(screen.getByText('Kumpulkan Jawaban')).toBeInTheDocument();
-        });
+        await enterExamMode();
+        await submitExamViaUi();
 
-        fireEvent.click(screen.getByText('Kumpulkan Jawaban'));
-
-        await waitFor(() => {
-            expect(screen.getByText('Selesai Ujian')).toBeInTheDocument();
-        });
-
-        fireEvent.click(screen.getByText('Selesai Ujian'));
-
-        await waitFor(() => {
-            expect(screen.getByText('Ujian Selesai!')).toBeInTheDocument();
-        });
-
-        expect(localStorage.getItem('cbt-jawaban-1')).toBeNull();
+        expect(localStorage.getItem(STORAGE_KEY)).toBeNull();
     });
 
     it('displays AI diagnostic analysis on result screen', async () => {
         render(<SiswaCbtPage session={mockSession} idSesi={1} onLogout={() => {}} />);
 
-        await waitFor(() => {
-            expect(screen.getByText('Kumpulkan Jawaban')).toBeInTheDocument();
-        });
+        await enterExamMode();
+        await submitExamViaUi();
 
-        fireEvent.click(screen.getByText('Kumpulkan Jawaban'));
-
-        await waitFor(() => {
-            expect(screen.getByText('Selesai Ujian')).toBeInTheDocument();
-        });
-
-        fireEvent.click(screen.getByText('Selesai Ujian'));
-
-        await waitFor(() => {
-            expect(screen.getByText('Ujian Selesai!')).toBeInTheDocument();
-        });
-
-        // Check AI diagnostic card is rendered
         expect(screen.getByText('Laporan Analisis Diagnostik AI')).toBeInTheDocument();
         expect(screen.getByText('Siswa menunjukkan pemahaman yang baik pada soal pilihan ganda.')).toBeInTheDocument();
         expect(screen.getByText('Siswa perlu meningkatkan kemampuan di soal essay.')).toBeInTheDocument();
