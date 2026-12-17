@@ -19,8 +19,17 @@ use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Validation\Rule;
 
+/**
+ * Controller API Ruang Kerja Siswa.
+ * Menangani dashboard siswa, daftar sesi CBT aktif, pengerjaan ujian CBT (distribusi paket,
+ * perpanjangan token otomatis, auto-save, anti-cheat), penilaian otomatis PG/PGK/Esai AI,
+ * pemicu analisis diagnostik Gemini AI, serta riwayat CBT & pembelajaran lintas tahun ajaran.
+ */
 class SiswaController extends Controller
 {
+    /**
+     * Mengambil daftar sesi asesmen CBT yang aktif/tersedia untuk kelas aktif siswa.
+     */
     public function activeSessions(Request $request): JsonResponse
     {
         $siswa = $request->user()->siswa;
@@ -79,10 +88,18 @@ class SiswaController extends Controller
                 // dan saat ini TIDAK sedang terkunci karena pelanggaran.
                 // Jawaban draft auto-save tidak boleh membuat status menjadi 'Selesai' sebelum siswa menekan kumpul ujian.
                 $hasSubmitted = ($attemptCount > 0 || in_array($sesi->id_sesi, $analisisSesiIds)) && !$isLocked;
+                $effectiveAttempts = $isLocked ? $attemptCount : max($attemptCount, $hasSubmitted ? 1 : 0);
+                $batasTercapai = !$isLocked && $sesi->hasReachedAttemptLimit($attemptCount, $hasSubmitted);
+                $sisaPercobaan = ($sesi->boleh_ulang && $sesi->maks_percobaan)
+                    ? max(0, (int) $sesi->maks_percobaan - $effectiveAttempts)
+                    : null;
 
                 $sesi->sudah_dikerjakan = $hasSubmitted;
                 $sesi->is_locked = $isLocked;
-                $sesi->ada_soal_baru = $hasSubmitted && $answeredCount < count($sesiDetailIds);
+                $sesi->jumlah_percobaan = $effectiveAttempts;
+                $sesi->batas_percobaan_tercapai = $batasTercapai;
+                $sesi->sisa_percobaan = $sisaPercobaan;
+                $sesi->ada_soal_baru = $hasSubmitted && !$batasTercapai && $answeredCount < count($sesiDetailIds);
                 $sesi->jumlah_soal_siswa = count($sesiDetailIds);
                 $sesi->paket_aktif = $resolved['paket_aktif'];
                 $sesi->has_token = !empty($sesi->token);
@@ -93,6 +110,9 @@ class SiswaController extends Controller
         return response()->json($paginated);
     }
 
+    /**
+     * Menyimpan satu jawaban siswa secara langsung (endpoint dasar submit jawaban).
+     */
     public function submitJawaban(Request $request): JsonResponse
     {
         $data = $request->validate([
@@ -107,6 +127,9 @@ class SiswaController extends Controller
         return response()->json(JawabanSiswa::create($data), 201);
     }
 
+    /**
+     * Mengambil daftar histori skor hasil analisis diagnostik siswa untuk grafik tren nilai.
+     */
     public function trendNilai(Request $request): JsonResponse
     {
         $idSiswa = $request->user()->siswa->id_siswa;
@@ -120,6 +143,9 @@ class SiswaController extends Controller
         return response()->json(['data' => $trend]);
     }
 
+    /**
+     * Mengambil daftar catatan privat bimbingan dari guru untuk siswa yang sedang login.
+     */
     public function catatanPrivat(Request $request): JsonResponse
     {
         return response()->json(
@@ -131,6 +157,9 @@ class SiswaController extends Controller
         );
     }
 
+    /**
+     * Mengambil daftar lencana apresiasi (gamifikasi) yang diperoleh siswa.
+     */
     public function apresiasi(Request $request): JsonResponse
     {
         return response()->json(
@@ -142,6 +171,10 @@ class SiswaController extends Controller
         );
     }
 
+    /**
+     * Menyediakan ringkasan lengkap Dashboard Siswa: kartu KPI, grafik statistik nilai per mapel,
+     * tren performa, timeline aktivitas pembelajaran, dan filter periode/semester.
+     */
     public function dashboardSummary(Request $request): JsonResponse
     {
         $pengguna = $request->user()->loadMissing([
@@ -369,6 +402,10 @@ class SiswaController extends Controller
         ]);
     }
 
+    /**
+     * Mengambil riwayat pembelajaran (Berita Acara, status kehadiran, catatan privat, apresiasi)
+     * lintas tahun ajaran untuk kelas yang pernah ditempati siswa.
+     */
     public function riwayatPembelajaran(Request $request): JsonResponse
     {
         $pengguna = $request->user()->loadMissing([
@@ -506,6 +543,11 @@ class SiswaController extends Controller
     }
 
 
+    /**
+     * Memuat paket soal & data ujian CBT saat siswa mulai mengerjakan:
+     * memvalidasi jadwal & token ujian, cek status kunci pelanggaran, memperpanjang otomatis
+     * expires_at token Sanctum agar tidak logout saat ujian, serta membagi paket/acak urutan soal.
+     */
     public function cbtData(Request $request, int $id_sesi): JsonResponse
     {
         $siswa = $request->user()->siswa;
@@ -567,17 +609,39 @@ class SiswaController extends Controller
                 ->where('id_sesi', $id_sesi)
                 ->exists();
 
+        if ($sesi->hasReachedAttemptLimit($attemptCount, $hasSubmittedAttempt)) {
+            $limitMessage = !$sesi->boleh_ulang
+                ? 'Anda sudah mengerjakan ujian ini dan tidak diperbolehkan mengulang.'
+                : "Batas maksimal pengerjaan ulang ({$sesi->maks_percobaan}x) telah tercapai.";
+
+            return response()->json([
+                'message' => $limitMessage,
+                'sudah_dikerjakan' => true,
+                'batas_percobaan_tercapai' => (bool) ($sesi->boleh_ulang && $sesi->maks_percobaan !== null),
+            ], 403);
+        }
+
+        $hasSubmittedAttempt = $attemptCount > 0
+            || AnalisisDiagnostik::where('id_siswa', $siswa->id_siswa)
+                ->where('id_sesi', $id_sesi)
+                ->exists();
+
         $resolved = $sesi->resolveSoalForSiswa($siswa->id_siswa, $attemptCount);
         $studentDetails = $resolved['details'];
 
-        // Check if student already completed and retakes not allowed
-        if (!$sesi->boleh_ulang) {
-            if ($hasSubmittedAttempt) {
-                return response()->json([
-                    'message' => 'Anda sudah mengerjakan ujian ini dan tidak diperbolehkan mengulang.',
-                    'sudah_dikerjakan' => true,
-                ], 403);
-            }
+        // Check if student already completed and retakes not allowed or attempt limit reached
+        if ($sesi->hasReachedAttemptLimit($attemptCount, $hasSubmittedAttempt)) {
+            $limitMessage = !$sesi->boleh_ulang
+                ? 'Anda sudah mengerjakan ujian ini dan tidak diperbolehkan mengulang.'
+                : "Anda telah mencapai batas maksimal pengerjaan ulang ({$sesi->maks_percobaan}x) untuk ujian ini.";
+
+            return response()->json([
+                'message' => $limitMessage,
+                'sudah_dikerjakan' => true,
+                'batas_percobaan_tercapai' => (bool) ($sesi->boleh_ulang && $sesi->maks_percobaan !== null),
+                'jumlah_percobaan' => max($attemptCount, $hasSubmittedAttempt ? 1 : 0),
+                'maks_percobaan' => $sesi->boleh_ulang ? $sesi->maks_percobaan : 1,
+            ], 403);
         }
 
         $soal = $studentDetails->map(function ($detail) {
@@ -654,6 +718,9 @@ class SiswaController extends Controller
                 'waktu_mulai' => $sesi->waktu_mulai,
                 'waktu_selesai' => $sesi->waktu_selesai,
                 'mata_pelajaran' => $sesi->mataPelajaran?->nama_mapel,
+                'boleh_ulang' => (bool) $sesi->boleh_ulang,
+                'maks_percobaan' => $sesi->boleh_ulang ? $sesi->maks_percobaan : 1,
+                'percobaan_ke' => $attemptCount + 1,
                 'paket_aktif' => $resolved['paket_aktif'],
                 'distribusi_paket' => (bool) $sesi->distribusi_paket,
                 'acak_soal' => (bool) $sesi->acak_soal,
@@ -670,6 +737,12 @@ class SiswaController extends Controller
         return $extendedCookie ? $response->withCookie($extendedCookie) : $response;
     }
 
+    /**
+     * Memproses pengumpulan akhir ujian CBT:
+     * 1) Mengirim soal esai ke Essay Grader API (/grade-batch dengan fallback /grade & try/catch),
+     * 2) Menilai PG & PG Kompleks lalu menyimpan ke jawaban_siswa & percobaan_cbt dalam DB::transaction,
+     * 3) Menyinkronkan skor tertinggi (multi-attempt) dan memicu GenerateAnalisisDiagnostikJob (Gemini AI).
+     */
     public function cbtSubmit(Request $request, int $id_sesi): JsonResponse
     {
         $siswa = $request->user()->siswa;
@@ -707,6 +780,23 @@ class SiswaController extends Controller
         $attemptCount = PercobaanCbt::where('id_siswa', $siswa->id_siswa)
             ->where('id_sesi', $id_sesi)
             ->count();
+
+        $hasSubmittedAttempt = $attemptCount > 0
+            || AnalisisDiagnostik::where('id_siswa', $siswa->id_siswa)
+                ->where('id_sesi', $id_sesi)
+                ->exists();
+
+        if ($sesi->hasReachedAttemptLimit($attemptCount, $hasSubmittedAttempt)) {
+            $limitMessage = !$sesi->boleh_ulang
+                ? 'Anda sudah mengerjakan ujian ini dan tidak diperbolehkan mengulang.'
+                : "Batas maksimal pengerjaan ulang ({$sesi->maks_percobaan}x) telah tercapai.";
+
+            return response()->json([
+                'message' => $limitMessage,
+                'sudah_dikerjakan' => true,
+                'batas_percobaan_tercapai' => (bool) ($sesi->boleh_ulang && $sesi->maks_percobaan !== null),
+            ], 403);
+        }
 
         $resolved = $sesi->resolveSoalForSiswa($siswa->id_siswa, $attemptCount);
         $studentDetails = $resolved['details'];
@@ -1024,6 +1114,9 @@ class SiswaController extends Controller
         ], 200);
     }
 
+    /**
+     * Menyimpan jawaban per butir soal secara berkala (auto-save dari browser) ke jawaban_siswa.
+     */
     public function cbtSaveAnswer(Request $request, int $id_sesi): JsonResponse
     {
         $siswa = $request->user()->siswa;
@@ -1101,6 +1194,10 @@ class SiswaController extends Controller
         return response()->json(['message' => 'Jawaban tersimpan'], 200);
     }
 
+    /**
+     * Mengambil daftar riwayat CBT yang telah dikerjakan siswa (lintas tahun ajaran)
+     * lengkap dengan riwayat multi-percobaan (percobaan_cbt) dan status analisis AI.
+     */
     public function cbtHistory(Request $request): JsonResponse
     {
         try {
@@ -1254,6 +1351,7 @@ class SiswaController extends Controller
                         'waktu_mulai' => $sesi->waktu_mulai,
                         'durasi_menit' => $sesi->durasi_menit,
                         'boleh_ulang' => (bool) $sesi->boleh_ulang,
+                        'maks_percobaan' => $sesi->boleh_ulang ? $sesi->maks_percobaan : null,
                         'jumlah_soal' => $jumlahSoal,
                         'jumlah_dijawab' => $jumlahDijawab,
                         'jumlah_benar' => $jumlahBenar,
@@ -1294,6 +1392,10 @@ class SiswaController extends Controller
         }
     }
 
+    /**
+     * Mengambil detail ulasan (review) hasil ujian CBT siswa beserta gambar/audio soal,
+     * kunci jawaban (jika diizinkan guru), dan laporan analisis diagnostik Gemini AI.
+     */
     public function cbtReview(Request $request, int $id_sesi): JsonResponse
     {
         $siswa = $request->user()?->siswa;
@@ -1450,6 +1552,7 @@ class SiswaController extends Controller
                 'waktu_mulai' => $sesi->waktu_mulai,
                 'durasi_menit' => $sesi->durasi_menit,
                 'boleh_ulang' => (bool) $sesi->boleh_ulang,
+                'maks_percobaan' => $sesi->boleh_ulang ? $sesi->maks_percobaan : null,
                 'tampilkan_kunci' => $sesi->tampilkan_kunci,
             ],
             'total_skor' => round($totalSkor, 2),
@@ -1464,6 +1567,10 @@ class SiswaController extends Controller
         ]);
     }
 
+    /**
+     * Mencatat pelanggaran integritas ujian (pindah tab, keluar fullscreen, blur, dll.)
+     * ke tabel log_pelanggaran_cbt untuk sistem anti-cheat CBT.
+     */
     public function logPelanggaran(Request $request, $id_sesi): JsonResponse
     {
         $siswa = $request->user()->siswa;
@@ -1496,6 +1603,10 @@ class SiswaController extends Controller
      * Evaluasi jawaban pilihan ganda kompleks (exact match).
      * Siswa hanya dinilai benar (bobot penuh) jika menjawab sama persis dengan kunci jawaban:
      * tidak boleh kurang dan tidak boleh lebih.
+     */
+    /**
+     * Menghitung skor parsial/penuh untuk soal bertipe Pilihan Ganda Kompleks
+     * berdasarkan proporsi pilihan benar vs pilihan salah siswa.
      */
     public function evaluatePgKompleks(?string $kunciJawaban, ?string $teksJawaban, float $bobotNilai): array
     {

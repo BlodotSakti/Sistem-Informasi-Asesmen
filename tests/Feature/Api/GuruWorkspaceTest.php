@@ -536,6 +536,532 @@ class GuruWorkspaceTest extends TestCase
         ])->assertOk();
     }
 
+    public function test_update_skor_esai_validates_max_bobot_and_syncs_percobaan_data_jawaban(): void
+    {
+        $guruUser = $this->makeUser('guru', 'guru_esai_val', 'Guru Esai');
+        $siswaUser = $this->makeUser('siswa', 'siswa_esai_val', 'Rafi Ahmad');
+
+        $kelas = Kelas::create([
+            'nama_kelas' => 'XI TKJ 1',
+            'tingkat_kelas' => 'XI',
+            'tahun_ajaran' => '2026/2027',
+            'id_guru_wali' => $guruUser->guru->id_guru,
+        ]);
+        $mapel = MataPelajaran::create([
+            'nama_mapel' => 'Informatika',
+            'tingkat' => 'XI',
+        ]);
+
+        KelasSiswa::create([
+            'id_siswa' => $siswaUser->siswa->id_siswa,
+            'id_kelas' => $kelas->id_kelas,
+            'tahun_ajaran' => '2026/2027',
+            'tanggal_masuk' => now()->toDateString(),
+            'is_aktif' => true,
+        ]);
+
+        PenugasanPembelajaran::create([
+            'id_kelas' => $kelas->id_kelas,
+            'id_mapel' => $mapel->id_mapel,
+            'id_guru' => $guruUser->guru->id_guru,
+            'tahun_ajaran' => '2026/2027',
+            'is_aktif' => true,
+        ]);
+
+        $soalEsai = \App\Models\BankSoal::create([
+            'created_by' => $guruUser->id_pengguna,
+            'id_mapel' => $mapel->id_mapel,
+            'isi_soal' => 'Apa yang dimaksud dengan Hardware?',
+            'jenis_soal' => 'esai',
+            'opsi_jawaban' => [],
+            'kunci_jawaban' => 'Semua komponen fisik pada komputer',
+            'topik_materi' => 'Hardware',
+            'level_kognitif' => 'C2',
+        ]);
+
+        $soalPg = \App\Models\BankSoal::create([
+            'created_by' => $guruUser->id_pengguna,
+            'id_mapel' => $mapel->id_mapel,
+            'isi_soal' => 'Perangkat lunak disebut?',
+            'jenis_soal' => 'pilihan_ganda',
+            'opsi_jawaban' => ['Hardware', 'Software'],
+            'kunci_jawaban' => 'Software',
+            'topik_materi' => 'Software',
+            'level_kognitif' => 'C1',
+        ]);
+
+        $sesi = \App\Models\SesiAsesmen::create([
+            'id_kelas' => $kelas->id_kelas,
+            'id_mapel' => $mapel->id_mapel,
+            'jenis_asesmen' => 'ujian',
+            'tipe_soal' => 'UTS Informatika',
+            'waktu_mulai' => now()->subHour(),
+            'waktu_selesai' => now()->addHour(),
+            'durasi_menit' => 60,
+            'boleh_ulang' => true,
+        ]);
+
+        $detailEsai = \App\Models\DetailSesiSoal::create([
+            'id_sesi' => $sesi->id_sesi,
+            'id_soal' => $soalEsai->id_soal,
+            'bobot_nilai' => 20,
+        ]);
+
+        $detailPg = \App\Models\DetailSesiSoal::create([
+            'id_sesi' => $sesi->id_sesi,
+            'id_soal' => $soalPg->id_soal,
+            'bobot_nilai' => 80,
+        ]);
+
+        $siswaId = $siswaUser->siswa->id_siswa;
+
+        \App\Models\JawabanSiswa::create([
+            'id_siswa' => $siswaId,
+            'id_detail' => $detailEsai->id_detail,
+            'teks_jawaban' => 'Sebuah komponen fisik pada komputer',
+            'is_correct' => false,
+            'skor_diperoleh' => 0,
+        ]);
+
+        \App\Models\JawabanSiswa::create([
+            'id_siswa' => $siswaId,
+            'id_detail' => $detailPg->id_detail,
+            'teks_jawaban' => 'Software',
+            'is_correct' => true,
+            'skor_diperoleh' => 80,
+        ]);
+
+        $percobaan1 = \App\Models\PercobaanCbt::create([
+            'id_sesi' => $sesi->id_sesi,
+            'id_siswa' => $siswaId,
+            'percobaan_ke' => 1,
+            'total_skor' => 80,
+            'total_bobot' => 100,
+            'jumlah_soal' => 2,
+            'jumlah_benar' => 1,
+            'jumlah_salah' => 1,
+            'data_jawaban' => [
+                [
+                    'id_detail' => $detailEsai->id_detail,
+                    'jawaban_siswa' => 'Sebuah komponen fisik pada komputer',
+                    'is_correct' => false,
+                    'bobot_nilai' => 20,
+                    'skor_diperoleh' => 0,
+                ],
+                [
+                    'id_detail' => $detailPg->id_detail,
+                    'jawaban_siswa' => 'Software',
+                    'is_correct' => true,
+                    'bobot_nilai' => 80,
+                    'skor_diperoleh' => 80,
+                ],
+            ],
+        ]);
+
+        $token = $this->loginToken('guru_esai_val');
+        $scoreUrl = "/api/guru/sesi-asesmen/{$sesi->id_sesi}/jawaban/{$detailEsai->id_detail}/siswa/{$siswaId}/score";
+
+        // 1. Skor melebihi bobot maksimal (25 > 20) harus ditolak dengan 422
+        app('auth')->forgetGuards();
+        $overRes = $this->withToken($token)->putJson($scoreUrl, [
+            'skor' => 25,
+            'percobaan_ke' => 1,
+        ]);
+        $overRes->assertStatus(422);
+        $overRes->assertJsonValidationErrors(['skor']);
+
+        // Pastikan DB tidak berubah
+        $this->assertEquals(80.0, (float) $percobaan1->fresh()->total_skor);
+        $this->assertEquals(0.0, (float) $percobaan1->fresh()->data_jawaban[0]['skor_diperoleh']);
+
+        // 2. Skor negatif (-5) harus ditolak dengan 422
+        app('auth')->forgetGuards();
+        $this->withToken($token)->putJson($scoreUrl, [
+            'skor' => -5,
+        ])->assertStatus(422)->assertJsonValidationErrors(['skor']);
+
+        // 3. Skor valid (18 <= 20) harus memperbarui jawaban_siswa DAN percobaan_cbt.data_jawaban + total_skor + jumlah_benar
+        app('auth')->forgetGuards();
+        $okRes = $this->withToken($token)->putJson($scoreUrl, [
+            'skor' => 18,
+            'percobaan_ke' => 1,
+        ]);
+        $okRes->assertOk();
+        $okRes->assertJson([
+            'skor_diperoleh' => 18,
+            'is_correct' => true,
+            'total_skor_baru' => 98,
+            'jumlah_benar_baru' => 2,
+            'percobaan_tertinggi' => 1,
+        ]);
+
+        $freshPercobaan = $percobaan1->fresh();
+        $this->assertEquals(98.0, (float) $freshPercobaan->total_skor);
+        $this->assertEquals(2, $freshPercobaan->jumlah_benar);
+        $this->assertEquals(0, $freshPercobaan->jumlah_salah);
+        $this->assertEquals(18.0, (float) $freshPercobaan->data_jawaban[0]['skor_diperoleh']);
+        $this->assertTrue((bool) $freshPercobaan->data_jawaban[0]['is_correct']);
+
+        // 4. Endpoint sesiAsesmenDetail juga menampilkan skor per soal yang sudah terbarui di riwayat_percobaan & detail_jawaban
+        app('auth')->forgetGuards();
+        $detailRes = $this->withToken($token)->getJson("/api/guru/sesi-asesmen/{$sesi->id_sesi}/detail");
+        $detailRes->assertOk();
+        $detailRes->assertJsonPath('siswa.0.total_skor', 98);
+        $detailRes->assertJsonPath('siswa.0.jumlah_benar', 2);
+        $detailRes->assertJsonPath('siswa.0.riwayat_percobaan.0.data_jawaban.0.skor_diperoleh', 18);
+        $detailRes->assertJsonPath('siswa.0.riwayat_percobaan.0.data_jawaban.0.is_correct', true);
+        $detailRes->assertJsonPath('siswa.0.detail_jawaban.0.skor_diperoleh', 18);
+        $detailRes->assertJsonPath('siswa.0.detail_jawaban.0.is_correct', true);
+
+        // 5. Multi-attempt: percobaan ke-2 (skor awal 60) diubah esainya menjadi 20 -> total 80 (tetap di bawah percobaan 1 = 98)
+        $percobaan2 = \App\Models\PercobaanCbt::create([
+            'id_sesi' => $sesi->id_sesi,
+            'id_siswa' => $siswaId,
+            'percobaan_ke' => 2,
+            'total_skor' => 60,
+            'total_bobot' => 100,
+            'jumlah_soal' => 2,
+            'jumlah_benar' => 1,
+            'jumlah_salah' => 1,
+            'data_jawaban' => [
+                [
+                    'id_detail' => $detailEsai->id_detail,
+                    'jawaban_siswa' => 'Jawaban percobaan 2',
+                    'is_correct' => false,
+                    'bobot_nilai' => 20,
+                    'skor_diperoleh' => 0,
+                ],
+                [
+                    'id_detail' => $detailPg->id_detail,
+                    'jawaban_siswa' => 'Software',
+                    'is_correct' => true,
+                    'bobot_nilai' => 80,
+                    'skor_diperoleh' => 60,
+                ],
+            ],
+        ]);
+
+        app('auth')->forgetGuards();
+        $att2Res = $this->withToken($token)->putJson($scoreUrl, [
+            'skor' => 20,
+            'percobaan_ke' => 2,
+        ]);
+        $att2Res->assertOk();
+        $att2Res->assertJsonPath('total_skor_baru', 98);
+        $att2Res->assertJsonPath('percobaan_tertinggi', 1);
+        $att2Res->assertJsonPath('percobaan_diperbarui.percobaan_ke', 2);
+        $att2Res->assertJsonPath('percobaan_diperbarui.total_skor', 80);
+
+        $this->assertEquals(80.0, (float) $percobaan2->fresh()->total_skor);
+        $this->assertEquals(20.0, (float) $percobaan2->fresh()->data_jawaban[0]['skor_diperoleh']);
+        $this->assertTrue((bool) $percobaan2->fresh()->data_jawaban[0]['is_correct']);
+        // Percobaan 1 tidak terganggu
+        $this->assertEquals(98.0, (float) $percobaan1->fresh()->total_skor);
+    }
+
+    public function test_validasi_nilai_triggers_ai_regeneration_after_essay_score_edit(): void
+    {
+        \Illuminate\Support\Facades\Queue::fake();
+
+        $guruUser = $this->makeUser('guru', 'guru_validasi_ai', 'Guru Validasi');
+        $siswaUser = $this->makeUser('siswa', 'siswa_validasi_ai', 'Rafi Validasi');
+
+        $kelas = Kelas::create([
+            'nama_kelas' => 'XI TKJ 2',
+            'tahun_ajaran' => '2026/2027',
+            'id_guru_wali' => $guruUser->guru->id_guru,
+        ]);
+        $mapel = MataPelajaran::create([
+            'nama_mapel' => 'Informatika',
+            'tingkat' => 'XI',
+        ]);
+
+        KelasSiswa::create([
+            'id_siswa' => $siswaUser->siswa->id_siswa,
+            'id_kelas' => $kelas->id_kelas,
+            'tahun_ajaran' => '2026/2027',
+            'tanggal_masuk' => now()->toDateString(),
+            'is_aktif' => true,
+        ]);
+
+        PenugasanPembelajaran::create([
+            'id_kelas' => $kelas->id_kelas,
+            'id_mapel' => $mapel->id_mapel,
+            'id_guru' => $guruUser->guru->id_guru,
+            'tahun_ajaran' => '2026/2027',
+            'is_aktif' => true,
+        ]);
+
+        $soalEsai = \App\Models\BankSoal::create([
+            'created_by' => $guruUser->id_pengguna,
+            'id_mapel' => $mapel->id_mapel,
+            'isi_soal' => 'Jelaskan Hardware!',
+            'jenis_soal' => 'esai',
+            'opsi_jawaban' => [],
+            'kunci_jawaban' => 'Komponen fisik komputer',
+            'topik_materi' => 'Hardware',
+            'level_kognitif' => 'C2',
+        ]);
+
+        $sesi = \App\Models\SesiAsesmen::create([
+            'id_kelas' => $kelas->id_kelas,
+            'id_mapel' => $mapel->id_mapel,
+            'jenis_asesmen' => 'ujian',
+            'tipe_soal' => 'UTS Validasi AI',
+            'waktu_mulai' => now()->subHour(),
+            'waktu_selesai' => now()->addHour(),
+            'durasi_menit' => 60,
+        ]);
+
+        $detailEsai = \App\Models\DetailSesiSoal::create([
+            'id_sesi' => $sesi->id_sesi,
+            'id_soal' => $soalEsai->id_soal,
+            'bobot_nilai' => 20,
+        ]);
+
+        $siswaId = $siswaUser->siswa->id_siswa;
+
+        \App\Models\JawabanSiswa::create([
+            'id_siswa' => $siswaId,
+            'id_detail' => $detailEsai->id_detail,
+            'teks_jawaban' => 'Komponen fisik pada komputer',
+            'is_correct' => false,
+            'skor_diperoleh' => 0,
+        ]);
+
+        \App\Models\PercobaanCbt::create([
+            'id_sesi' => $sesi->id_sesi,
+            'id_siswa' => $siswaId,
+            'percobaan_ke' => 1,
+            'total_skor' => 0,
+            'total_bobot' => 20,
+            'jumlah_soal' => 1,
+            'jumlah_benar' => 0,
+            'jumlah_salah' => 1,
+            'data_jawaban' => [
+                [
+                    'id_detail' => $detailEsai->id_detail,
+                    'jawaban_siswa' => 'Komponen fisik pada komputer',
+                    'is_correct' => false,
+                    'bobot_nilai' => 20,
+                    'skor_diperoleh' => 0,
+                ],
+            ],
+        ]);
+
+        $analisis = \App\Models\AnalisisDiagnostik::create([
+            'id_siswa' => $siswaId,
+            'id_sesi' => $sesi->id_sesi,
+            'skor_total' => 0,
+            'narasi_kekuatan' => 'Narasi kekuatan lama',
+            'narasi_kelemahan' => 'Narasi kelemahan lama',
+            'tanggal_generate' => now()->addSecond(),
+        ]);
+
+        $token = $this->loginToken('guru_validasi_ai');
+        $scoreUrl = "/api/guru/sesi-asesmen/{$sesi->id_sesi}/jawaban/{$detailEsai->id_detail}/siswa/{$siswaId}/score";
+        $validasiUrl = "/api/guru/sesi-asesmen/{$sesi->id_sesi}/validasi-nilai/{$siswaId}";
+
+        // 1. Validasi sebelum ada perubahan nilai -> unchanged, job tidak di-dispatch
+        app('auth')->forgetGuards();
+        $this->withToken($token)->postJson($validasiUrl)
+            ->assertOk()
+            ->assertJsonPath('status', 'unchanged');
+        \Illuminate\Support\Facades\Queue::assertNotPushed(\App\Jobs\GenerateAnalisisDiagnostikJob::class);
+
+        // 2. Guru mengubah skor esai dari 0 -> 10 lalu simpan
+        app('auth')->forgetGuards();
+        $this->withToken($token)->putJson($scoreUrl, [
+            'skor' => 10,
+            'percobaan_ke' => 1,
+        ])->assertOk()->assertJsonPath('perlu_validasi', true);
+
+        // 2b. Sebelum validasi, detail sesi dan daftar sesi harus menandai perlu_validasi = true & belum_validasi_count = 1
+        app('auth')->forgetGuards();
+        $this->withToken($token)->getJson("/api/guru/sesi-asesmen/{$sesi->id_sesi}/detail")
+            ->assertOk()
+            ->assertJsonPath('siswa.0.perlu_validasi', true);
+
+        app('auth')->forgetGuards();
+        $listBeforeVal = $this->withToken($token)->getJson('/api/guru/sesi-asesmen')->assertOk();
+        $sesiRowBefore = collect($listBeforeVal->json('data'))->firstWhere('id_sesi', $sesi->id_sesi);
+        $this->assertEquals(1, $sesiRowBefore['belum_validasi_count']);
+
+        // 3. Guru klik Validasi Nilai -> HARUS memicu ulang GenerateAnalisisDiagnostikJob
+        app('auth')->forgetGuards();
+        $res = $this->withToken($token)->postJson($validasiUrl);
+        $res->assertOk();
+        $res->assertJsonPath('status', 'updated');
+        $res->assertJsonPath('perlu_validasi', false);
+        $res->assertJsonPath('analisis_diagnostik.skor_total', '10.00');
+        \Illuminate\Support\Facades\Queue::assertPushed(\App\Jobs\GenerateAnalisisDiagnostikJob::class, 1);
+
+        // 4. Setelah AI selesai mengisi narasi baru, perlu_validasi = false, belum_validasi_count = 0, dan validasi ulang -> unchanged
+        $analisis->refresh();
+        $analisis->update([
+            'narasi_kekuatan' => 'Narasi kekuatan baru sesuai skor 10',
+            'narasi_kelemahan' => 'Narasi kelemahan baru sesuai skor 10',
+            'tanggal_generate' => now()->addSeconds(5),
+        ]);
+
+        app('auth')->forgetGuards();
+        $this->withToken($token)->getJson("/api/guru/sesi-asesmen/{$sesi->id_sesi}/detail")
+            ->assertOk()
+            ->assertJsonPath('siswa.0.perlu_validasi', false);
+
+        app('auth')->forgetGuards();
+        $listAfterVal = $this->withToken($token)->getJson('/api/guru/sesi-asesmen')->assertOk();
+        $sesiRowAfter = collect($listAfterVal->json('data'))->firstWhere('id_sesi', $sesi->id_sesi);
+        $this->assertEquals(0, $sesiRowAfter['belum_validasi_count']);
+
+        app('auth')->forgetGuards();
+        $this->withToken($token)->postJson($validasiUrl)
+            ->assertOk()
+            ->assertJsonPath('status', 'unchanged');
+        \Illuminate\Support\Facades\Queue::assertPushed(\App\Jobs\GenerateAnalisisDiagnostikJob::class, 1);
+    }
+
+    public function test_maks_percobaan_enforces_retake_limit_for_guru_and_siswa(): void
+    {
+        \Illuminate\Support\Facades\Queue::fake();
+
+        $guruUser = $this->makeUser('guru', 'guru_limit_cbt', 'Guru Limit');
+        $siswaUser = $this->makeUser('siswa', 'siswa_limit_cbt', 'Siswa Limit');
+
+        $kelas = Kelas::create([
+            'nama_kelas' => 'XI RPL 1',
+            'tahun_ajaran' => '2026/2027',
+            'id_guru_wali' => $guruUser->guru->id_guru,
+        ]);
+        $mapel = MataPelajaran::create([
+            'nama_mapel' => 'Pemrograman Web',
+            'tingkat' => 'XI',
+        ]);
+
+        KelasSiswa::create([
+            'id_siswa' => $siswaUser->siswa->id_siswa,
+            'id_kelas' => $kelas->id_kelas,
+            'tahun_ajaran' => '2026/2027',
+            'tanggal_masuk' => now()->toDateString(),
+            'is_aktif' => true,
+        ]);
+
+        PenugasanPembelajaran::create([
+            'id_kelas' => $kelas->id_kelas,
+            'id_mapel' => $mapel->id_mapel,
+            'id_guru' => $guruUser->guru->id_guru,
+            'tahun_ajaran' => '2026/2027',
+            'is_aktif' => true,
+        ]);
+
+        $soal = \App\Models\BankSoal::create([
+            'created_by' => $guruUser->id_pengguna,
+            'id_mapel' => $mapel->id_mapel,
+            'isi_soal' => 'Tag HTML untuk paragraf adalah?',
+            'jenis_soal' => 'pilihan_ganda',
+            'opsi_jawaban' => ['<p>', '<div>'],
+            'kunci_jawaban' => '<p>',
+            'topik_materi' => 'HTML',
+            'level_kognitif' => 'C1',
+        ]);
+
+        $guruToken = $this->loginToken('guru_limit_cbt');
+        $siswaToken = $this->loginToken('siswa_limit_cbt');
+
+        $basePayload = [
+            'id_kelas' => $kelas->id_kelas,
+            'id_mapel' => $mapel->id_mapel,
+            'tipe_soal' => 'Quiz HTML Terbatas',
+            'jenis_asesmen' => 'ujian',
+            'waktu_mulai' => now()->subMinutes(10)->toIso8601String(),
+            'waktu_selesai' => now()->addHours(2)->toIso8601String(),
+            'durasi_menit' => 30,
+            'boleh_ulang' => true,
+            'token' => '',
+            'soal' => [['id_soal' => $soal->id_soal, 'bobot_nilai' => 100]],
+        ];
+
+        // 1. maks_percobaan < 2 harus ditolak 422
+        app('auth')->forgetGuards();
+        $this->withToken($guruToken)->postJson('/api/guru/sesi-asesmen', array_merge($basePayload, [
+            'maks_percobaan' => 1,
+        ]))->assertStatus(422)->assertJsonValidationErrors(['maks_percobaan']);
+
+        // 2. Guru membuat sesi dengan maks_percobaan = 2
+        app('auth')->forgetGuards();
+        $createRes = $this->withToken($guruToken)->postJson('/api/guru/sesi-asesmen', array_merge($basePayload, [
+            'maks_percobaan' => 2,
+        ]));
+        $createRes->assertCreated();
+        $createRes->assertJsonPath('boleh_ulang', true);
+        $createRes->assertJsonPath('maks_percobaan', 2);
+
+        $idSesi = $createRes->json('id_sesi');
+        $sesi = \App\Models\SesiAsesmen::findOrFail($idSesi);
+        $sesi->update(['token' => null]);
+        $idDetail = $sesi->detailSesiSoal()->first()->id_detail;
+
+        // 3. Percobaan 1 berhasil
+        app('auth')->forgetGuards();
+        $this->withToken($siswaToken)->getJson("/api/siswa/cbt/{$idSesi}")
+            ->assertOk()
+            ->assertJsonPath('sesi.maks_percobaan', 2)
+            ->assertJsonPath('sesi.percobaan_ke', 1);
+
+        app('auth')->forgetGuards();
+        $this->withToken($siswaToken)->postJson("/api/siswa/cbt/{$idSesi}/submit", [
+            'jawaban' => [['id_detail' => $idDetail, 'teks_jawaban' => '<div>']],
+        ])->assertOk();
+
+        // Cek activeSessions: 1/2 percobaan, sisa 1, batas belum tercapai
+        app('auth')->forgetGuards();
+        $activeAfter1 = $this->withToken($siswaToken)->getJson('/api/siswa/sesi-asesmen/aktif')->assertOk();
+        $row1 = collect($activeAfter1->json('data'))->firstWhere('id_sesi', $idSesi);
+        $this->assertEquals(1, $row1['jumlah_percobaan']);
+        $this->assertEquals(1, $row1['sisa_percobaan']);
+        $this->assertFalse($row1['batas_percobaan_tercapai']);
+
+        // 4. Percobaan 2 berhasil
+        app('auth')->forgetGuards();
+        $this->withToken($siswaToken)->getJson("/api/siswa/cbt/{$idSesi}")
+            ->assertOk()
+            ->assertJsonPath('sesi.percobaan_ke', 2);
+
+        app('auth')->forgetGuards();
+        $this->withToken($siswaToken)->postJson("/api/siswa/cbt/{$idSesi}/submit", [
+            'jawaban' => [['id_detail' => $idDetail, 'teks_jawaban' => '<p>']],
+        ])->assertOk();
+
+        // Cek activeSessions: 2/2 percobaan, sisa 0, batas tercapai
+        app('auth')->forgetGuards();
+        $activeAfter2 = $this->withToken($siswaToken)->getJson('/api/siswa/sesi-asesmen/aktif')->assertOk();
+        $row2 = collect($activeAfter2->json('data'))->firstWhere('id_sesi', $idSesi);
+        $this->assertEquals(2, $row2['jumlah_percobaan']);
+        $this->assertEquals(0, $row2['sisa_percobaan']);
+        $this->assertTrue($row2['batas_percobaan_tercapai']);
+
+        // 5. Percobaan 3 HARUS ditolak 403 di cbtData maupun cbtSubmit
+        app('auth')->forgetGuards();
+        $this->withToken($siswaToken)->getJson("/api/siswa/cbt/{$idSesi}")
+            ->assertForbidden()
+            ->assertJsonPath('sudah_dikerjakan', true)
+            ->assertJsonPath('batas_percobaan_tercapai', true);
+
+        app('auth')->forgetGuards();
+        $this->withToken($siswaToken)->postJson("/api/siswa/cbt/{$idSesi}/submit", [
+            'jawaban' => [['id_detail' => $idDetail, 'teks_jawaban' => '<p>']],
+        ])->assertForbidden()->assertJsonPath('batas_percobaan_tercapai', true);
+
+        // 6. Jika guru mematikan boleh_ulang, maks_percobaan otomatis direset ke null
+        app('auth')->forgetGuards();
+        $updateRes = $this->withToken($guruToken)->patchJson("/api/guru/sesi-asesmen/{$idSesi}", array_merge($basePayload, [
+            'boleh_ulang' => false,
+            'maks_percobaan' => 3,
+        ]));
+        $updateRes->assertOk();
+        $this->assertNull($updateRes->json('maks_percobaan'));
+    }
+
     protected function loginToken(string $username): string
     {
         return $this->postJson('/api/auth/login', [

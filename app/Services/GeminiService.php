@@ -8,8 +8,18 @@ use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Log;
 use Throwable;
 
+/**
+ * Service Integrasi Google Gemini AI untuk Analisis Diagnostik Kognitif Siswa.
+ * Menghitung rekap capaian Taksonomi Bloom (C1-C6) & topik materi di backend,
+ * mengirimkannya via prompt terstruktur ke Gemini API, mem-parsing respon JSON,
+ * serta menyediakan narasi fallback otomatis jika API Gemini sedang tidak tersedia.
+ */
 class GeminiService
 {
+    /**
+     * Menjalankan alur penuh pembuatan/pembaruan analisis diagnostik untuk 1 siswa pada 1 sesi CBT
+     * dan menyimpannya ke tabel analisis_diagnostik.
+     */
     public function generateAnalisis(int $idSiswa, int $idSesi): AnalisisDiagnostik
     {
         $rekap = $this->buildRekapCognitive($idSiswa, $idSesi);
@@ -86,6 +96,10 @@ class GeminiService
         );
     }
 
+    /**
+     * Menghitung rekap statistik skor & persentase capaian siswa per Level Kognitif (C1-C6)
+     * dan per Topik Materi langsung dari tabel jawaban_siswa (agar angka 100% akurat sebelum dikirim ke AI).
+     */
     public function buildRekapCognitive(int $idSiswa, int $idSesi): array
     {
         $jawaban = JawabanSiswa::query()
@@ -157,6 +171,10 @@ class GeminiService
         ];
     }
 
+    /**
+     * Menyusun prompt terstruktur (zero-shot) untuk mengarahkan Gemini AI menghasilkan
+     * narasi kekuatan & area peningkatan dalam format JSON murni berbahasa Indonesia.
+     */
     protected function buildPrompt(array $rekapKognitif, array $rekapTopik = []): string
     {
         $kognitifJson = json_encode($rekapKognitif, JSON_PRETTY_PRINT | JSON_UNESCAPED_UNICODE);
@@ -189,6 +207,10 @@ BUAT OUTPUT DENGAN ATURAN BERIKUT:
 PROMPT;
     }
 
+    /**
+     * Membersihkan pembungkus markdown dan mengekstrak narasi_kekuatan & narasi_kelemahan
+     * dari respon teks Gemini (dilengkapi cadangan regex jika JSON kurang rapi).
+     */
     protected function parseGeminiResponse(string $rawText): array
     {
         // Bersihkan markdown code blocks jika ada (```json ... ```)
@@ -220,6 +242,10 @@ PROMPT;
         return [$narasiKekuatan, $narasiKelemahan];
     }
 
+    /**
+     * Fallback otomatis berbasis aturan (>=75% kekuatan, <50% kelemahan) apabila API Gemini
+     * sedang gagal/timeout sehingga siswa tetap mendapatkan laporan diagnostik.
+     */
     protected function generateFallbackAnalisis(array $rekapKognitif, array $rekapTopik): array
     {
         $kekuatan = [];
@@ -256,6 +282,9 @@ PROMPT;
         return [$narasiKekuatan, $narasiKelemahan];
     }
 
+    /**
+     * Merakit URL endpoint Google Generative Language API dari konfigurasi .env (GEMINI_MODEL & GEMINI_API_KEY).
+     */
     protected function geminiUrl(): string
     {
         $apiKey = (string) env('GEMINI_API_KEY', '');

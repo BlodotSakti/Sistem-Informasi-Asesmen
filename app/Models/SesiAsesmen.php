@@ -18,6 +18,7 @@ use Illuminate\Database\Eloquent\Relations\HasMany;
  * @property int $durasi_menit
  * @property float $target_bobot_total
  * @property bool $boleh_ulang
+ * @property int|null $maks_percobaan
  * @property bool $tampilkan_kunci
  * @property bool $distribusi_paket
  * @property bool $acak_soal
@@ -63,6 +64,7 @@ class SesiAsesmen extends Model
         'durasi_menit',
         'target_bobot_total',
         'boleh_ulang',
+        'maks_percobaan',
         'tampilkan_kunci',
         'distribusi_paket',
         'acak_soal',
@@ -75,6 +77,7 @@ class SesiAsesmen extends Model
         'durasi_menit' => 'integer',
         'target_bobot_total' => 'float',
         'boleh_ulang' => 'boolean',
+        'maks_percobaan' => 'integer',
         'tampilkan_kunci' => 'boolean',
         'distribusi_paket' => 'boolean',
         'acak_soal' => 'boolean',
@@ -115,6 +118,27 @@ class SesiAsesmen extends Model
     public function percobaanCbt(): HasMany
     {
         return $this->hasMany(PercobaanCbt::class, 'id_sesi', 'id_sesi');
+    }
+
+    /**
+     * Menentukan apakah siswa sudah mencapai batas maksimal pengerjaan pada sesi ini.
+     * - Jika boleh_ulang = false -> maksimal 1x pengerjaan.
+     * - Jika boleh_ulang = true dan maks_percobaan bernilai >= 1 -> maksimal sesuai maks_percobaan.
+     * - Jika boleh_ulang = true dan maks_percobaan = null -> tanpa batas.
+     */
+    public function hasReachedAttemptLimit(int $attemptCount, bool $hasSubmittedAttempt = false): bool
+    {
+        $effectiveAttempts = max($attemptCount, $hasSubmittedAttempt ? 1 : 0);
+
+        if (!$this->boleh_ulang) {
+            return $effectiveAttempts >= 1;
+        }
+
+        if ($this->maks_percobaan !== null && $this->maks_percobaan > 0) {
+            return $effectiveAttempts >= $this->maks_percobaan;
+        }
+
+        return false;
     }
 
     /**

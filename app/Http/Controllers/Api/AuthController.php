@@ -13,11 +13,20 @@ use Illuminate\Support\Facades\RateLimiter;
 use Illuminate\Support\Str;
 use Symfony\Component\HttpFoundation\Cookie;
 
+/**
+ * Controller Autentikasi Pengguna (Login, Cek Sesi, Logout).
+ * Menerapkan Rate Limit (anti brute-force), Single-Session Login, Cookie HttpOnly terenkripsi,
+ * masa berlaku token Sanctum (4 jam), serta pencatatan audit ke tabel log_aktivitas.
+ */
 class AuthController extends Controller
 {
-    private const MAX_LOGIN_ATTEMPTS = 5;
-    private const DECAY_SECONDS = 60;
+    private const MAX_LOGIN_ATTEMPTS = 5; // Maksimal percobaan login gagal sebelum diblokir sementara
+    private const DECAY_SECONDS = 60;     // Durasi jendela waktu & jeda blokir rate limit (detik)
 
+    /**
+     * Memproses login pengguna (Admin, Guru, Siswa), verifikasi kredensial,
+     * menerapkan rate limit + single-session, lalu menerbitkan Cookie HttpOnly Sanctum.
+     */
     public function login(Request $request): JsonResponse
     {
         $credentials = $request->validate([
@@ -121,6 +130,10 @@ class AuthController extends Controller
         ])->withCookie(self::makeAuthCookie($plainTextToken, $tokenTtlMinutes, $request));
     }
 
+    /**
+     * Mengembalikan data profil pengguna yang sedang login beserta relasi rolenya
+     * (dipakai oleh React saat reload halaman untuk memverifikasi sesi masih aktif).
+     */
     public function me(Request $request): JsonResponse
     {
         $pengguna = $request->user()->load(['admin', 'guru', 'siswa']);
@@ -132,6 +145,10 @@ class AuthController extends Controller
         ]);
     }
 
+    /**
+     * Menghapus token Sanctum aktif di server, mencatat aktivitas logout ke log_aktivitas,
+     * dan menghapus Cookie autentikasi HttpOnly dari browser pengguna.
+     */
     public function logout(Request $request): JsonResponse
     {
         $user = $request->user();
@@ -154,6 +171,10 @@ class AuthController extends Controller
         ])->withCookie(self::forgetAuthCookie($request));
     }
 
+    /**
+     * Membuat Cookie HttpOnly terenkripsi untuk menyimpan token Sanctum dengan aman
+     * (tidak dapat dibaca oleh JavaScript/XSS, SameSite=Lax).
+     */
     public static function makeAuthCookie(string $token, int $minutes, Request $request, bool $alreadyEncrypted = false): Cookie
     {
         $cookieName = (string) config('sanctum.cookie_name', 'sia_auth_token');
@@ -173,6 +194,9 @@ class AuthController extends Controller
         );
     }
 
+    /**
+     * Membuat Cookie kedaluwarsa untuk menghapus Cookie autentikasi saat logout.
+     */
     public static function forgetAuthCookie(Request $request): Cookie
     {
         $cookieName = (string) config('sanctum.cookie_name', 'sia_auth_token');
@@ -190,6 +214,9 @@ class AuthController extends Controller
         );
     }
 
+    /**
+     * Menentukan apakah Cookie harus diberi flag Secure (HTTPS) di produksi.
+     */
     protected static function shouldUseSecureCookie(Request $request): bool
     {
         $configured = config('session.secure');
@@ -202,11 +229,18 @@ class AuthController extends Controller
             || str_starts_with((string) config('app.url'), 'https://');
     }
 
+    /**
+     * Membentuk kunci unik Rate Limit berbasis kombinasi username (ternormalisasi) + IP
+     * agar pemblokiran tidak berdampak pada pengguna lain di jaringan WiFi sekolah yang sama.
+     */
     protected function loginThrottleKey(string $username, string $ip): string
     {
         return 'login:' . Str::lower(trim($username)) . '|' . $ip;
     }
 
+    /**
+     * Mencatat kejadian autentikasi (login, login_gagal, login_diblokir, logout) ke tabel log_aktivitas.
+     */
     protected function recordAuthLog(?int $aktorId, string $tipeAksi, string $deskripsi): void
     {
         try {
@@ -220,6 +254,9 @@ class AuthController extends Controller
         }
     }
 
+    /**
+     * Meringkas informasi User-Agent browser menjadi label singkat seperti "Chrome/Windows".
+     */
     protected function shortUserAgent(?string $ua): string
     {
         if (! $ua) {
@@ -247,6 +284,9 @@ class AuthController extends Controller
         return "{$browser}/{$os}";
     }
 
+    /**
+     * Menyusun struktur payload JSON profil pengguna yang dikirim ke frontend React.
+     */
     protected function payload(Pengguna $pengguna): array
     {
         $profile = match ($pengguna->role) {
@@ -265,6 +305,10 @@ class AuthController extends Controller
         ];
     }
 
+    /**
+     * Memuat relasi akademik tambahan sesuai peran (kelas aktif/riwayat untuk Siswa,
+     * atau kelas perwalian & penugasan mengajar untuk Guru).
+     */
     protected function loadRoleRelations(Pengguna $pengguna): void
     {
         if ($pengguna->role === 'siswa') {

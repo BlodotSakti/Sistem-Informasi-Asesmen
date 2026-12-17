@@ -19,6 +19,7 @@ export default function SiswaCbtPage({ session, onLogout, idSesi }) {
     const [loading, setLoading] = useState(true);
     const [submitting, setSubmitting] = useState(false);
     const [error, setError] = useState(null);
+    const [completedMessage, setCompletedMessage] = useState(null);
     const [sesiData, setSesiData] = useState(null);
     const [soalData, setSoalData] = useState([]);
     const [jawaban, setJawaban] = useState({});
@@ -276,6 +277,7 @@ export default function SiswaCbtPage({ session, onLogout, idSesi }) {
                     return false;
                 }
                 if (errorBody.sudah_dikerjakan) {
+                    setCompletedMessage(errorBody.message || 'Anda sudah menyelesaikan ujian ini. Pengerjaan ulang tidak diperbolehkan oleh guru.');
                     throw new Error('SUDAH_DIKERJAKAN');
                 }
                 throw new Error(errorBody.message || 'Gagal memuat data ujian');
@@ -737,7 +739,7 @@ export default function SiswaCbtPage({ session, onLogout, idSesi }) {
                         <svg className="h-8 w-8 text-emerald-600" fill="currentColor" viewBox="0 0 20 20"><path fillRule="evenodd" d="M16.707 5.293a1 1 0 010 1.414l-8 8a1 1 0 01-1.414 0l-4-4a1 1 0 011.414-1.414L8 12.586l7.293-7.293a1 1 0 011.414 0z" clipRule="evenodd" /></svg>
                     </div>
                     <h2 className="text-xl font-bold text-slate-900">Ujian Sudah Dikerjakan</h2>
-                    <p className="text-sm text-slate-600">Anda sudah menyelesaikan ujian ini. Pengerjaan ulang tidak diperbolehkan oleh guru.</p>
+                    <p className="text-sm text-slate-600">{completedMessage || 'Anda sudah menyelesaikan ujian ini. Pengerjaan ulang tidak diperbolehkan oleh guru.'}</p>
                     <div className="flex flex-col gap-2 pt-2">
                         <a href="/siswa/riwayat-cbt" className="inline-block rounded-xl bg-emerald-600 px-5 py-2.5 text-sm font-semibold text-white transition hover:bg-emerald-700">Lihat Riwayat CBT</a>
                         <a href="/siswa/sesi-aktif" className="inline-block text-sm font-semibold text-slate-500 hover:text-slate-700">Kembali ke Sesi Aktif</a>

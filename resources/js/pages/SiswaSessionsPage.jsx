@@ -136,6 +136,12 @@ export default function SiswaSessionsPage({ session, onLogout }) {
                                 {filteredSessions.map((item, index) => {
                                     const sudahDikerjakan = !!item.sudah_dikerjakan;
                                     const bolehUlang = !!item.boleh_ulang;
+                                    const maksPercobaan = bolehUlang && item.maks_percobaan ? Number(item.maks_percobaan) : null;
+                                    const jumlahPercobaan = Number(item.jumlah_percobaan || (sudahDikerjakan ? 1 : 0));
+                                    const batasTercapai = Boolean(item.batas_percobaan_tercapai)
+                                        || (sudahDikerjakan && !bolehUlang)
+                                        || (maksPercobaan !== null && jumlahPercobaan >= maksPercobaan);
+                                    const sisaPercobaan = maksPercobaan !== null ? Math.max(0, maksPercobaan - jumlahPercobaan) : null;
                                     const isExpired = item.waktu_selesai && new Date() > new Date(item.waktu_selesai);
                                     const isBelumMulai = item.waktu_mulai && new Date() < new Date(item.waktu_mulai);
                                     const isActiveRow = !sudahDikerjakan && !isExpired && !isBelumMulai;
@@ -158,7 +164,12 @@ export default function SiswaSessionsPage({ session, onLogout }) {
                                                         <svg className="h-3 w-3" fill="currentColor" viewBox="0 0 20 20"><path fillRule="evenodd" d="M16.707 5.293a1 1 0 010 1.414l-8 8a1 1 0 01-1.414 0l-4-4a1 1 0 011.414-1.414L8 12.586l7.293-7.293a1 1 0 011.414 0z" clipRule="evenodd" /></svg>
                                                         Selesai
                                                     </span>
-                                                    {item.ada_soal_baru && bolehUlang && (
+                                                    {bolehUlang && maksPercobaan !== null && (
+                                                        <span className={`inline-flex items-center rounded-full px-2.5 py-0.5 text-[10px] font-bold border ${batasTercapai ? 'bg-slate-100 border-slate-200 text-slate-600' : 'bg-blue-50 border-blue-200 text-blue-700'}`}>
+                                                            Percobaan: {jumlahPercobaan}/{maksPercobaan}x
+                                                        </span>
+                                                    )}
+                                                    {item.ada_soal_baru && bolehUlang && !batasTercapai && (
                                                         <span className="inline-flex items-center gap-1 rounded-full bg-indigo-50 border border-indigo-200 px-2.5 py-0.5 text-[10px] font-bold text-indigo-700">
                                                             ✨ Soal Diperbarui
                                                         </span>
@@ -173,15 +184,24 @@ export default function SiswaSessionsPage({ session, onLogout }) {
                                                     Sesi Belum Dimulai
                                                 </span>
                                             ) : (
-                                                <span className="inline-flex items-center rounded-full bg-amber-50 px-3 py-1 text-xs font-semibold text-amber-700">
-                                                    Belum Dikerjakan
-                                                </span>
+                                                <div className="flex flex-col items-start gap-1">
+                                                    <span className="inline-flex items-center rounded-full bg-amber-50 px-3 py-1 text-xs font-semibold text-amber-700">
+                                                        Belum Dikerjakan
+                                                    </span>
+                                                    {bolehUlang && maksPercobaan !== null && (
+                                                        <span className="inline-flex items-center rounded-full bg-blue-50 border border-blue-200 px-2.5 py-0.5 text-[10px] font-semibold text-blue-700">
+                                                            Maks. {maksPercobaan}x pengerjaan
+                                                        </span>
+                                                    )}
+                                                </div>
                                             )}
                                         </td>
                                         <td className="px-4 py-3 text-center">
-                                            {sudahDikerjakan && !bolehUlang ? (
+                                            {batasTercapai ? (
                                                 <span className="inline-flex items-center justify-center rounded-xl bg-slate-200 px-4 py-2 text-sm font-semibold text-slate-500 cursor-not-allowed">
-                                                    Sudah Dikerjakan
+                                                    {bolehUlang && maksPercobaan !== null
+                                                        ? `Batas Tercapai (${jumlahPercobaan}/${maksPercobaan}x)`
+                                                        : 'Sudah Dikerjakan'}
                                                 </span>
                                             ) : isExpired ? (
                                                 <span className="inline-flex items-center justify-center rounded-xl bg-slate-200 px-4 py-2 text-sm font-semibold text-slate-500 cursor-not-allowed">
@@ -196,7 +216,9 @@ export default function SiswaSessionsPage({ session, onLogout }) {
                                                     onClick={() => handleStartExam(item)}
                                                     className="inline-flex items-center justify-center rounded-xl bg-primary px-6 py-2 text-sm font-semibold text-white shadow-sm transition-all hover:bg-primary/85 hover:shadow-md focus:outline-none focus:ring-2 focus:ring-primary focus:ring-offset-2"
                                                 >
-                                                    {sudahDikerjakan ? 'Kerjakan Ulang' : 'Kerjakan'}
+                                                    {sudahDikerjakan
+                                                        ? (sisaPercobaan !== null ? `Kerjakan Ulang (Sisa ${sisaPercobaan}x)` : 'Kerjakan Ulang')
+                                                        : 'Kerjakan'}
                                                 </button>
                                             )}
                                         </td>

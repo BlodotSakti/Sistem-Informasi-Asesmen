@@ -7,6 +7,11 @@ const heroPoints = [
     'Sesi autentikasi dilindungi cookie HttpOnly Laravel Sanctum.',
 ];
 
+/**
+ * Halaman Autentikasi (Login) untuk seluruh peran (Admin, Guru, Siswa).
+ * Menampilkan pesan sesi kedaluwarsa/dicabut, hitung mundur (countdown) saat terkena
+ * Rate Limit 429, toggle lihat password, dan modal bantuan Lupa Password.
+ */
 export default function LoginPage({ session, onLogin }) {
     const [form, setForm] = useState({ username: '', password: '' });
     const [error, setError] = useState('');
@@ -30,6 +35,7 @@ export default function LoginPage({ session, onLogin }) {
         }
     }, [session]);
 
+    // Timer hitung mundur setiap 1 detik ketika tombol login dikunci oleh Rate Limit (HTTP 429)
     useEffect(() => {
         if (retryAfter <= 0) return;
 
@@ -46,6 +52,7 @@ export default function LoginPage({ session, onLogin }) {
         return () => clearInterval(timer);
     }, [retryAfter]);
 
+    // Mengirim kredensial login ke App (POST /api/auth/login) dan menangani respon error / countdown 429
     const handleSubmit = async (event) => {
         event.preventDefault();
         if (retryAfter > 0) return;

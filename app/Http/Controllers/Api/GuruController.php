@@ -22,8 +22,18 @@ use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Storage;
 use Barryvdh\DomPDF\Facade\Pdf;
 
+/**
+ * Controller API Ruang Kerja Guru & Wali Kelas.
+ * Menangani Bank Soal (termasuk paket soal, gambar/audio, import Excel), Jadwal CBT & distribusi paket,
+ * otorisasi Mode Pantau (Read-Only) Wali Kelas, koreksi skor esai + validasi nilai (trigger ulang Gemini AI),
+ * ekspor Soal PDF, Analitik Tren Nilai (Kelas Ini & Longitudinal X-XII), Berita Acara, dan Apresiasi.
+ */
 class GuruController extends Controller
 {
+    /**
+     * Mengambil data awal workspace guru: daftar kelas (termasuk kelas wali), mapel ampuan,
+     * penugasan mengajar, daftar siswa per kelas, dan koleksi bank soal milik guru.
+     */
     public function workspaceData(Request $request): JsonResponse
     {
         $guruId = $request->user()->guru->id_guru;
@@ -119,6 +129,9 @@ class GuruController extends Controller
         ]);
     }
 
+    /**
+     * Mengambil daftar bank soal yang dibuat oleh guru yang sedang login.
+     */
     public function bankSoalIndex(Request $request): JsonResponse
     {
         $penggunaId = $request->user()->id_pengguna;
@@ -132,6 +145,10 @@ class GuruController extends Controller
         );
     }
 
+    /**
+     * Menyimpan butir soal baru ke bank_soal (PG, PG Kompleks, Esai + konfigurasi AI,
+     * paket soal, serta media gambar/audio Base64).
+     */
     public function bankSoalStore(Request $request): JsonResponse
     {
         $validator = validator($request->all(), [
@@ -241,6 +258,9 @@ class GuruController extends Controller
         return response()->json(BankSoal::create($data), 201);
     }
 
+    /**
+     * Memperbarui butir soal yang sudah ada di bank_soal milik guru.
+     */
     public function bankSoalUpdate(Request $request, int $id_soal): JsonResponse
     {
         $penggunaId = $request->user()->id_pengguna;
@@ -375,6 +395,9 @@ class GuruController extends Controller
         return response()->json($bankSoal->fresh());
     }
 
+    /**
+     * Menghapus butir soal dari bank_soal milik guru.
+     */
     public function bankSoalDestroy(Request $request, int $id_soal): JsonResponse
     {
         $penggunaId = $request->user()->id_pengguna;
@@ -399,6 +422,10 @@ class GuruController extends Controller
         }
     }
 
+    /**
+     * Mengambil seluruh soal bersama (shared pool: buatan Admin & Guru) untuk 1 mata pelajaran
+     * saat guru memilih soal pada modal Buat/Edit Jadwal CBT.
+     */
     public function bankSoalShared(Request $request, int $id_mapel): JsonResponse
     {
         $guruId = $request->user()->guru->id_guru;
@@ -413,6 +440,9 @@ class GuruController extends Controller
         );
     }
 
+    /**
+     * Mengimpor banyak soal sekaligus dari hasil baca file Excel di frontend ke bank_soal.
+     */
     public function bankSoalBulkStore(Request $request): JsonResponse
     {
         $data = $request->validate([
@@ -522,6 +552,10 @@ class GuruController extends Controller
         return response()->json(['message' => count($inserted) . ' soal berhasil diimport.', 'data' => $inserted], 201);
     }
 
+    /**
+     * Mengambil detail lengkap satu sesi CBT (statistik kelas, progres & rincian jawaban siswa,
+     * pengelompokan paket soal, serta flag otorisasi can_manage vs is_wali_readonly).
+     */
     public function sesiAsesmenDetail(Request $request, int $id_sesi): JsonResponse
     {
         $guruId = $request->user()->guru->id_guru;
@@ -559,6 +593,10 @@ class GuruController extends Controller
         $allJawaban = JawabanSiswa::whereIn('id_detail', $detailIds)
             ->get()
             ->groupBy('id_siswa');
+
+        $allAnalisis = AnalisisDiagnostik::where('id_sesi', $id_sesi)
+            ->get()
+            ->keyBy('id_siswa');
 
         // Urutkan di PHP (bukan ORDER BY MySQL) agar tidak memicu "Out of sort memory"
         // pada server DB dengan sort_buffer kecil (mis. Aiven) karena kolom JSON data_jawaban besar.
@@ -688,12 +726,24 @@ class GuruController extends Controller
                 }
             }
 
+            $analisisRecord = $sudahMengerjakan ? $allAnalisis->get($siswa->id_siswa) : null;
+            $perluValidasi = $sudahMengerjakan
+                ? $this->isAnalisisDiagnostikPerluValidasi(
+                    $id_sesi,
+                    $siswa->id_siswa,
+                    (float) $jawabanSiswa->sum('skor_diperoleh'),
+                    $jawabanSiswa->max('updated_at'),
+                    $analisisRecord
+                )
+                : false;
+
             $siswaResults[] = [
                 'id_siswa' => $siswa->id_siswa,
                 'nama_lengkap' => $siswa->nama_lengkap,
                 'nisn' => $siswa->nisn,
                 'status' => $sudahMengerjakan ? 'sudah' : 'belum',
                 'is_locked' => in_array($siswa->id_siswa, $lockedStudentIds),
+                'perlu_validasi' => $perluValidasi,
                 'total_skor' => round($totalSkor, 2),
                 'total_bobot_siswa' => round($totalBobotSiswa, 2),
                 'jumlah_soal_siswa' => $jumlahSoalSiswa,
@@ -707,21 +757,12 @@ class GuruController extends Controller
                 'percobaan_tertinggi' => $highestPercobaan?->percobaan_ke ?? 1,
                 'riwayat_percobaan' => $riwayatPercobaan,
                 'detail_jawaban' => $detailJawaban,
-                'analisis_diagnostik' => (function () use ($siswa, $id_sesi, $sudahMengerjakan) {
-                    if (!$sudahMengerjakan)
-                        return null;
-                    $analisis = AnalisisDiagnostik::where('id_siswa', $siswa->id_siswa)
-                        ->where('id_sesi', $id_sesi)
-                        ->first();
-                    if (!$analisis)
-                        return null;
-                    return [
-                        'narasi_kekuatan' => $analisis->narasi_kekuatan,
-                        'narasi_kelemahan' => $analisis->narasi_kelemahan,
-                        'skor_total' => $analisis->skor_total,
-                        'tanggal_generate' => $analisis->tanggal_generate,
-                    ];
-                })(),
+                'analisis_diagnostik' => $analisisRecord ? [
+                    'narasi_kekuatan' => $analisisRecord->narasi_kekuatan,
+                    'narasi_kelemahan' => $analisisRecord->narasi_kelemahan,
+                    'skor_total' => $analisisRecord->skor_total,
+                    'tanggal_generate' => $analisisRecord->tanggal_generate,
+                ] : null,
             ];
         }
 
@@ -741,6 +782,7 @@ class GuruController extends Controller
                 'durasi_menit' => $sesi->durasi_menit,
                 'target_bobot_total' => (float) ($sesi->target_bobot_total ?: 100),
                 'boleh_ulang' => (bool) $sesi->boleh_ulang,
+                'maks_percobaan' => $sesi->boleh_ulang ? $sesi->maks_percobaan : null,
                 'distribusi_paket' => (bool) $sesi->distribusi_paket,
                 'acak_soal' => (bool) $sesi->acak_soal,
                 'multi_paket_aktif' => $sesi->isMultiPaketAktif(),
@@ -769,6 +811,10 @@ class GuruController extends Controller
     /**
      * Download soal-soal dalam satu Sesi CBT sebagai PDF (untuk dicetak / dibahas di kelas).
      * Query param ?kunci=1 untuk menyertakan kunci jawaban (versi pembahasan guru).
+     */
+    /**
+     * Menghasilkan & mengunduh dokumen PDF Naskah Soal atau Soal + Kunci Jawaban (DomPDF),
+     * dikelompokkan per Paket Soal beserta bobot per soal (khusus guru pengampu mapel).
      */
     public function exportSoalPdf(Request $request, int $id_sesi)
     {
@@ -878,6 +924,10 @@ class GuruController extends Controller
         return $pdf->download($filename);
     }
 
+    /**
+     * Memungkinkan guru pengampu mengubah/override skor jawaban siswa (misal koreksi manual esai),
+     * lalu menyinkronkan ulang total skor pada percobaan_cbt dan analisis_diagnostik.
+     */
     public function updateSkorJawaban(Request $request, int $id_sesi, int $id_detail, int $id_siswa): JsonResponse
     {
         $guruId = $request->user()->guru->id_guru;
@@ -888,62 +938,276 @@ class GuruController extends Controller
             'Anda tidak memiliki izin untuk mengubah skor jawaban pada mata pelajaran guru lain (Mode Pantau Wali Kelas).'
         );
 
-        $request->validate([
-            'skor' => ['required', 'numeric', 'min:0'],
-        ]);
-
-        $jawaban = JawabanSiswa::where('id_siswa', $id_siswa)
+        $detailSoal = \App\Models\DetailSesiSoal::where('id_sesi', $id_sesi)
             ->where('id_detail', $id_detail)
-            ->whereHas('detailSesiSoal', function ($q) use ($id_sesi) {
-                $q->where('id_sesi', $id_sesi);
-            })->firstOrFail();
+            ->firstOrFail();
 
-        $is_correct = $request->skor > 0;
-        
-        $jawaban->update([
-            'skor_diperoleh' => $request->skor,
-            'is_correct' => $is_correct
+        $maxBobot = (float) $detailSoal->bobot_nilai;
+        $maxBobotLabel = rtrim(rtrim(number_format($maxBobot, 2, '.', ''), '0'), '.');
+
+        $validated = $request->validate([
+            'skor' => ['required', 'numeric', 'min:0', 'max:' . $maxBobot],
+            'percobaan_ke' => ['nullable', 'integer', 'min:1'],
+        ], [
+            'skor.required' => 'Skor wajib diisi.',
+            'skor.numeric' => 'Skor harus berupa angka.',
+            'skor.min' => 'Skor tidak boleh kurang dari 0.',
+            'skor.max' => "Skor tidak boleh melebihi bobot maksimal soal ({$maxBobotLabel}).",
         ]);
 
+        $newSkor = round((float) $validated['skor'], 2);
+        $isCorrect = $newSkor > 0;
         $detailIds = \App\Models\DetailSesiSoal::where('id_sesi', $id_sesi)->pluck('id_detail');
-        $totalSkor = JawabanSiswa::where('id_siswa', $id_siswa)
-            ->whereIn('id_detail', $detailIds)
-            ->sum('skor_diperoleh');
 
-        \App\Models\AnalisisDiagnostik::where('id_siswa', $id_siswa)
-            ->where('id_sesi', $id_sesi)
-            ->update(['skor_total' => $totalSkor]);
-
-        $latestPercobaanKe = PercobaanCbt::where('id_siswa', $id_siswa)
-            ->where('id_sesi', $id_sesi)
-            ->max('percobaan_ke');
-        $latestPercobaan = $latestPercobaanKe !== null
-            ? PercobaanCbt::where('id_siswa', $id_siswa)
+        $result = DB::transaction(function () use ($request, $validated, $id_sesi, $id_detail, $id_siswa, $newSkor, $isCorrect, $detailIds) {
+            $percobaanList = PercobaanCbt::where('id_siswa', $id_siswa)
                 ->where('id_sesi', $id_sesi)
-                ->where('percobaan_ke', $latestPercobaanKe)
-                ->first()
-            : null;
+                ->get()
+                ->sortBy('percobaan_ke')
+                ->values();
 
-        if ($latestPercobaan) {
-            $jumlahBenar = JawabanSiswa::where('id_siswa', $id_siswa)
-                ->whereIn('id_detail', $detailIds)
-                ->where('is_correct', true)
-                ->count();
-            $latestPercobaan->update([
+            $targetPercobaan = null;
+            $highestPercobaan = null;
+            $highestChanged = false;
+
+            if ($percobaanList->isNotEmpty()) {
+                $previousHighest = $percobaanList->sort(function ($a, $b) {
+                    $skorA = (float) $a->total_skor;
+                    $skorB = (float) $b->total_skor;
+                    if ($skorA == $skorB) {
+                        return $b->percobaan_ke <=> $a->percobaan_ke;
+                    }
+                    return $skorB <=> $skorA;
+                })->first();
+                $previousHighestId = $previousHighest?->id_percobaan;
+                $previousHighestTotal = $previousHighest ? round((float) $previousHighest->total_skor, 2) : null;
+
+                if ($request->filled('percobaan_ke')) {
+                    $targetPercobaan = $percobaanList->firstWhere('percobaan_ke', (int) $validated['percobaan_ke']);
+                    if (!$targetPercobaan) {
+                        abort(404, 'Data percobaan CBT tidak ditemukan.');
+                    }
+                } else {
+                    $targetPercobaan = $previousHighest;
+                }
+
+                $dataJawaban = is_array($targetPercobaan->data_jawaban) ? $targetPercobaan->data_jawaban : [];
+                $updatedInDataJawaban = false;
+                $itemChanged = false;
+
+                foreach ($dataJawaban as &$item) {
+                    if (isset($item['id_detail']) && (int) $item['id_detail'] === $id_detail) {
+                        $oldItemSkor = round((float) ($item['skor_diperoleh'] ?? 0), 2);
+                        $oldItemCorrect = (bool) ($item['is_correct'] ?? false);
+                        $itemChanged = ($oldItemSkor !== $newSkor) || ($oldItemCorrect !== $isCorrect);
+                        $item['skor_diperoleh'] = $newSkor;
+                        $item['is_correct'] = $isCorrect;
+                        $updatedInDataJawaban = true;
+                        break;
+                    }
+                }
+                unset($item);
+
+                if ($updatedInDataJawaban) {
+                    $attemptTotalSkor = round(
+                        collect($dataJawaban)->sum(fn ($dj) => (float) ($dj['skor_diperoleh'] ?? 0)),
+                        2
+                    );
+                    $attemptJumlahBenar = collect($dataJawaban)
+                        ->filter(fn ($dj) => !empty($dj['is_correct']))
+                        ->count();
+                    $attemptJumlahSoal = $targetPercobaan->jumlah_soal ?: count($dataJawaban);
+
+                    $targetPercobaan->update([
+                        'data_jawaban' => $dataJawaban,
+                        'total_skor' => $attemptTotalSkor,
+                        'jumlah_benar' => $attemptJumlahBenar,
+                        'jumlah_salah' => max(0, $attemptJumlahSoal - $attemptJumlahBenar),
+                    ]);
+                } else {
+                    $jawaban = JawabanSiswa::where('id_siswa', $id_siswa)
+                        ->where('id_detail', $id_detail)
+                        ->whereHas('detailSesiSoal', function ($q) use ($id_sesi) {
+                            $q->where('id_sesi', $id_sesi);
+                        })->firstOrFail();
+
+                    $itemChanged = (round((float) $jawaban->skor_diperoleh, 2) !== $newSkor)
+                        || ((bool) $jawaban->is_correct !== $isCorrect);
+
+                    $jawaban->update([
+                        'skor_diperoleh' => $newSkor,
+                        'is_correct' => $isCorrect,
+                    ]);
+
+                    $attemptTotalSkor = round((float) JawabanSiswa::where('id_siswa', $id_siswa)
+                        ->whereIn('id_detail', $detailIds)
+                        ->sum('skor_diperoleh'), 2);
+                    $attemptJumlahBenar = (int) JawabanSiswa::where('id_siswa', $id_siswa)
+                        ->whereIn('id_detail', $detailIds)
+                        ->where('is_correct', true)
+                        ->count();
+
+                    $targetPercobaan->update([
+                        'total_skor' => $attemptTotalSkor,
+                        'jumlah_benar' => $attemptJumlahBenar,
+                        'jumlah_salah' => max(0, $targetPercobaan->jumlah_soal - $attemptJumlahBenar),
+                    ]);
+                }
+
+                $highestPercobaan = $percobaanList->sort(function ($a, $b) {
+                    $skorA = (float) $a->total_skor;
+                    $skorB = (float) $b->total_skor;
+                    if ($skorA == $skorB) {
+                        return $b->percobaan_ke <=> $a->percobaan_ke;
+                    }
+                    return $skorB <=> $skorA;
+                })->first();
+
+                $highestChanged = ($highestPercobaan?->id_percobaan !== $previousHighestId)
+                    || ($highestPercobaan?->id_percobaan === $targetPercobaan->id_percobaan && $itemChanged)
+                    || ($previousHighestTotal !== null && round((float) $highestPercobaan->total_skor, 2) !== $previousHighestTotal);
+
+                if ($highestPercobaan && !empty($highestPercobaan->data_jawaban) && is_array($highestPercobaan->data_jawaban)) {
+                    $syncedDetailIds = [];
+                    foreach ($highestPercobaan->data_jawaban as $dj) {
+                        $djDetailId = isset($dj['id_detail']) ? (int) $dj['id_detail'] : 0;
+                        if ($djDetailId === 0 || !$detailIds->contains($djDetailId)) {
+                            continue;
+                        }
+                        $teks = $dj['jawaban_siswa'] ?? null;
+                        if (is_array($teks)) {
+                            $teks = json_encode($teks);
+                        }
+                        JawabanSiswa::updateOrCreate(
+                            [
+                                'id_siswa' => $id_siswa,
+                                'id_detail' => $djDetailId,
+                            ],
+                            [
+                                'teks_jawaban' => $teks ?? '',
+                                'is_correct' => (bool) ($dj['is_correct'] ?? false),
+                                'skor_diperoleh' => round((float) ($dj['skor_diperoleh'] ?? 0), 2),
+                            ]
+                        );
+                        $syncedDetailIds[] = $djDetailId;
+                    }
+
+                    $staleDetailIds = $detailIds->diff($syncedDetailIds);
+                    if ($staleDetailIds->isNotEmpty()) {
+                        JawabanSiswa::where('id_siswa', $id_siswa)
+                            ->whereIn('id_detail', $staleDetailIds)
+                            ->delete();
+                    }
+                }
+
+                $totalSkor = round((float) $highestPercobaan->total_skor, 2);
+                $jumlahBenar = (int) $highestPercobaan->jumlah_benar;
+            } else {
+                $jawaban = JawabanSiswa::where('id_siswa', $id_siswa)
+                    ->where('id_detail', $id_detail)
+                    ->whereHas('detailSesiSoal', function ($q) use ($id_sesi) {
+                        $q->where('id_sesi', $id_sesi);
+                    })->firstOrFail();
+
+                $highestChanged = (round((float) $jawaban->skor_diperoleh, 2) !== $newSkor)
+                    || ((bool) $jawaban->is_correct !== $isCorrect);
+
+                $jawaban->update([
+                    'skor_diperoleh' => $newSkor,
+                    'is_correct' => $isCorrect,
+                ]);
+
+                $totalSkor = round((float) JawabanSiswa::where('id_siswa', $id_siswa)
+                    ->whereIn('id_detail', $detailIds)
+                    ->sum('skor_diperoleh'), 2);
+                $jumlahBenar = (int) JawabanSiswa::where('id_siswa', $id_siswa)
+                    ->whereIn('id_detail', $detailIds)
+                    ->where('is_correct', true)
+                    ->count();
+            }
+
+            \App\Models\AnalisisDiagnostik::where('id_siswa', $id_siswa)
+                ->where('id_sesi', $id_sesi)
+                ->update(['skor_total' => $totalSkor]);
+
+            return [
                 'total_skor' => $totalSkor,
                 'jumlah_benar' => $jumlahBenar,
-                'jumlah_salah' => max(0, $latestPercobaan->jumlah_soal - $jumlahBenar),
-            ]);
+                'highest_percobaan' => $highestPercobaan,
+                'target_percobaan' => $targetPercobaan,
+                'highest_changed' => $highestChanged,
+            ];
+        });
+
+        if ($result['highest_changed']) {
+            \Illuminate\Support\Facades\Cache::put(
+                "analisis_diagnostik_stale:{$id_sesi}:{$id_siswa}",
+                true,
+                now()->addDays(30)
+            );
         }
+
+        $targetPercobaan = $result['target_percobaan'];
+        $highestPercobaan = $result['highest_percobaan'];
 
         return response()->json([
             'message' => 'Skor berhasil diperbarui',
-            'skor_diperoleh' => $jawaban->skor_diperoleh,
-            'is_correct' => $jawaban->is_correct,
-            'total_skor_baru' => $totalSkor
+            'skor_diperoleh' => $newSkor,
+            'is_correct' => $isCorrect,
+            'total_skor_baru' => $result['total_skor'],
+            'jumlah_benar_baru' => $result['jumlah_benar'],
+            'percobaan_tertinggi' => $highestPercobaan?->percobaan_ke ?? 1,
+            'perlu_validasi' => $result['highest_changed']
+                ? true
+                : (bool) \Illuminate\Support\Facades\Cache::get("analisis_diagnostik_stale:{$id_sesi}:{$id_siswa}", false),
+            'percobaan_diperbarui' => $targetPercobaan ? [
+                'id_percobaan' => $targetPercobaan->id_percobaan,
+                'percobaan_ke' => $targetPercobaan->percobaan_ke,
+                'total_skor' => round((float) $targetPercobaan->total_skor, 2),
+                'total_bobot' => round((float) $targetPercobaan->total_bobot, 2),
+                'jumlah_soal' => $targetPercobaan->jumlah_soal,
+                'jumlah_benar' => $targetPercobaan->jumlah_benar,
+                'jumlah_salah' => $targetPercobaan->jumlah_salah,
+            ] : null,
         ]);
     }
 
+    /**
+     * Memeriksa apakah skor/jawaban siswa telah berubah sejak analisis diagnostik AI terakhir dibuat.
+     */
+    private function isAnalisisDiagnostikPerluValidasi(
+        int $idSesi,
+        int $idSiswa,
+        float $totalSkorJawaban,
+        mixed $latestJawabanUpdatedAtRaw,
+        ?AnalisisDiagnostik $analisis
+    ): bool {
+        if ((bool) \Illuminate\Support\Facades\Cache::get("analisis_diagnostik_stale:{$idSesi}:{$idSiswa}", false)) {
+            return true;
+        }
+
+        if (!$analisis) {
+            return false;
+        }
+
+        if (round((float) $analisis->skor_total, 2) !== round($totalSkorJawaban, 2)) {
+            return true;
+        }
+
+        if ($latestJawabanUpdatedAtRaw) {
+            $latestJawabanUpdatedAt = \Illuminate\Support\Carbon::parse($latestJawabanUpdatedAtRaw);
+            if (!$analisis->tanggal_generate || $latestJawabanUpdatedAt->gt($analisis->tanggal_generate)) {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    /**
+     * Memvalidasi nilai akhir siswa pada sesi CBT dan otomatis memicu ulang
+     * GenerateAnalisisDiagnostikJob agar narasi Gemini AI sinkron dengan skor terbaru.
+     */
     public function validasiNilai(Request $request, int $id_sesi, int $id_siswa): JsonResponse
     {
         $guruId = $request->user()->guru->id_guru;
@@ -953,38 +1217,78 @@ class GuruController extends Controller
             $sesi,
             'Anda tidak memiliki izin untuk memvalidasi nilai pada mata pelajaran guru lain (Mode Pantau Wali Kelas).'
         );
-        $siswa = \App\Models\Siswa::findOrFail($id_siswa);
+        \App\Models\Siswa::findOrFail($id_siswa);
 
         $detailIds = $sesi->detailSesiSoal->pluck('id_detail');
-        $totalSkor = JawabanSiswa::where('id_siswa', $id_siswa)
-            ->whereIn('id_detail', $detailIds)
-            ->sum('skor_diperoleh');
+        $jawabanQuery = JawabanSiswa::where('id_siswa', $id_siswa)
+            ->whereIn('id_detail', $detailIds);
+
+        $totalSkor = round((float) (clone $jawabanQuery)->sum('skor_diperoleh'), 2);
+        $latestJawabanUpdatedAtRaw = (clone $jawabanQuery)->max('updated_at');
 
         $existing = \App\Models\AnalisisDiagnostik::where('id_siswa', $id_siswa)
             ->where('id_sesi', $id_sesi)
             ->first();
 
-        // Pengecekan cerdas: batalkan trigger jika skor sama dan narasi sudah pernah dibuat (tidak kosong)
-        if ($existing && round($existing->skor_total, 2) === round($totalSkor, 2) && !empty($existing->narasi_kekuatan)) {
+        $staleCacheKey = "analisis_diagnostik_stale:{$id_sesi}:{$id_siswa}";
+        $placeholderText = 'Sedang diproses oleh AI...';
+        $hasValidNarrative = $existing
+            && !empty(trim((string) $existing->narasi_kekuatan))
+            && trim((string) $existing->narasi_kekuatan) !== $placeholderText
+            && !empty(trim((string) $existing->narasi_kelemahan))
+            && trim((string) $existing->narasi_kelemahan) !== $placeholderText;
+
+        $perluValidasi = !$existing
+            || $this->isAnalisisDiagnostikPerluValidasi(
+                $id_sesi,
+                $id_siswa,
+                $totalSkor,
+                $latestJawabanUpdatedAtRaw,
+                $existing
+            );
+
+        // Pengecekan cerdas: batalkan trigger jika tidak ada perubahan skor/jawaban sejak narasi terakhir dibuat
+        if ($hasValidNarrative && !$perluValidasi) {
             return response()->json([
                 'status' => 'unchanged',
-                'message' => 'Nilai tidak mengalami perubahan. Analisis Diagnostik sebelumnya masih relevan sehingga tidak diperbarui ulang untuk menghemat kuota AI.'
+                'perlu_validasi' => false,
+                'message' => 'Nilai tidak mengalami perubahan. Analisis Diagnostik sebelumnya masih relevan sehingga tidak diperbarui ulang untuk menghemat kuota AI.',
             ]);
         }
 
-        \App\Models\AnalisisDiagnostik::updateOrCreate(
+        \Illuminate\Support\Facades\Cache::forget($staleCacheKey);
+
+        $analisis = \App\Models\AnalisisDiagnostik::updateOrCreate(
             ['id_siswa' => $id_siswa, 'id_sesi' => $id_sesi],
-            ['skor_total' => $totalSkor, 'tanggal_generate' => now()]
+            [
+                'skor_total' => $totalSkor,
+                'narasi_kekuatan' => $placeholderText,
+                'narasi_kelemahan' => $placeholderText,
+                'tanggal_generate' => now(),
+            ]
         );
-        
+
         \App\Jobs\GenerateAnalisisDiagnostikJob::dispatch($id_siswa, $id_sesi);
+
+        $analisis->refresh();
 
         return response()->json([
             'status' => 'updated',
-            'message' => 'Validasi berhasil, analisis diagnostik AI sedang diperbarui berdasarkan nilai terbaru.'
+            'perlu_validasi' => false,
+            'message' => 'Validasi berhasil, analisis diagnostik AI sedang diperbarui berdasarkan nilai terbaru.',
+            'analisis_diagnostik' => [
+                'narasi_kekuatan' => $analisis->narasi_kekuatan,
+                'narasi_kelemahan' => $analisis->narasi_kelemahan,
+                'skor_total' => $analisis->skor_total,
+                'tanggal_generate' => $analisis->tanggal_generate,
+            ],
         ]);
     }
 
+    /**
+     * Mengambil daftar jadwal CBT yang dapat diakses guru (mapel ampuan + pantauan wali kelas),
+     * lengkap dengan flag can_manage & is_wali_readonly untuk mengontrol tombol aksi di UI.
+     */
     public function sesiAsesmenIndex(Request $request): JsonResponse
     {
         $guruId = $request->user()->guru->id_guru;
@@ -1003,16 +1307,45 @@ class GuruController extends Controller
             ->latest('id_sesi')
             ->paginate(15);
 
-        $paginator->getCollection()->transform(function (SesiAsesmen $sesi) use ($managedPairs) {
+        $sesiIds = $paginator->getCollection()->pluck('id_sesi');
+        $belumValidasiBySesi = [];
+
+        if ($sesiIds->isNotEmpty()) {
+            $analisisBySesiSiswa = AnalisisDiagnostik::whereIn('id_sesi', $sesiIds)
+                ->get()
+                ->keyBy(fn ($a) => "{$a->id_sesi}:{$a->id_siswa}");
+
+            $jawabanStats = JawabanSiswa::query()
+                ->join('detail_sesi_soal', 'jawaban_siswa.id_detail', '=', 'detail_sesi_soal.id_detail')
+                ->whereIn('detail_sesi_soal.id_sesi', $sesiIds)
+                ->groupBy('detail_sesi_soal.id_sesi', 'jawaban_siswa.id_siswa')
+                ->selectRaw('detail_sesi_soal.id_sesi as id_sesi, jawaban_siswa.id_siswa as id_siswa, SUM(jawaban_siswa.skor_diperoleh) as total_skor, MAX(jawaban_siswa.updated_at) as latest_updated_at')
+                ->get();
+
+            foreach ($jawabanStats as $row) {
+                $sid = (int) $row->id_sesi;
+                $swId = (int) $row->id_siswa;
+                $analisis = $analisisBySesiSiswa->get("{$sid}:{$swId}");
+                if ($this->isAnalisisDiagnostikPerluValidasi($sid, $swId, (float) $row->total_skor, $row->latest_updated_at, $analisis)) {
+                    $belumValidasiBySesi[$sid] = ($belumValidasiBySesi[$sid] ?? 0) + 1;
+                }
+            }
+        }
+
+        $paginator->getCollection()->transform(function (SesiAsesmen $sesi) use ($managedPairs, $belumValidasiBySesi) {
             $canManage = isset($managedPairs["{$sesi->id_kelas}:{$sesi->id_mapel}"]);
             $sesi->setAttribute('can_manage', $canManage);
             $sesi->setAttribute('is_wali_readonly', !$canManage);
+            $sesi->setAttribute('belum_validasi_count', $belumValidasiBySesi[$sesi->id_sesi] ?? 0);
             return $sesi;
         });
 
         return response()->json($paginator);
     }
 
+    /**
+     * Membuat jadwal sesi CBT baru beserta daftar butir soal & bobotnya di detail_sesi_soal.
+     */
     public function sesiAsesmenStore(Request $request): JsonResponse
     {
         $data = $request->validate([
@@ -1025,6 +1358,7 @@ class GuruController extends Controller
             'durasi_menit' => ['required', 'integer', 'min:1'],
             'target_bobot_total' => ['nullable', 'numeric', 'min:1'],
             'boleh_ulang' => ['sometimes', 'boolean'],
+            'maks_percobaan' => ['nullable', 'integer', 'min:2', 'max:100'],
             'tampilkan_kunci' => ['sometimes', 'boolean'],
             'distribusi_paket' => ['sometimes', 'boolean'],
             'acak_soal' => ['sometimes', 'boolean'],
@@ -1047,6 +1381,9 @@ class GuruController extends Controller
             'waktu_selesai.after' => 'Waktu selesai harus setelah waktu mulai.',
             'durasi_menit.required' => 'Durasi ujian wajib diisi.',
             'durasi_menit.min' => 'Durasi ujian minimal 1 menit.',
+            'maks_percobaan.integer' => 'Batas maksimal pengerjaan harus berupa angka bulat.',
+            'maks_percobaan.min' => 'Batas maksimal pengerjaan ulang minimal 2 kali (1x awal + 1x ulang).',
+            'maks_percobaan.max' => 'Batas maksimal pengerjaan tidak boleh lebih dari 100 kali.',
             'soal.required' => 'Pilih minimal satu soal untuk jadwal CBT ini.',
             'soal.min' => 'Pilih minimal satu soal untuk jadwal CBT ini.',
         ]);
@@ -1055,6 +1392,7 @@ class GuruController extends Controller
         $this->ensureGuruMengampuKelasDanMapel($guruId, (int) $data['id_kelas'], (int) $data['id_mapel']);
 
         $sesiAsesmen = \Illuminate\Support\Facades\DB::transaction(function () use ($data) {
+            $bolehUlang = (bool) ($data['boleh_ulang'] ?? false);
             $sesi = SesiAsesmen::create([
                 'id_kelas' => $data['id_kelas'],
                 'id_mapel' => $data['id_mapel'],
@@ -1064,7 +1402,8 @@ class GuruController extends Controller
                 'waktu_selesai' => $data['waktu_selesai'],
                 'durasi_menit' => $data['durasi_menit'],
                 'target_bobot_total' => $data['target_bobot_total'] ?? 100,
-                'boleh_ulang' => $data['boleh_ulang'] ?? false,
+                'boleh_ulang' => $bolehUlang,
+                'maks_percobaan' => $bolehUlang && !empty($data['maks_percobaan']) ? (int) $data['maks_percobaan'] : null,
                 'tampilkan_kunci' => $data['tampilkan_kunci'] ?? true,
                 'distribusi_paket' => $data['distribusi_paket'] ?? false,
                 'acak_soal' => $data['acak_soal'] ?? false,
@@ -1235,6 +1574,9 @@ class GuruController extends Controller
         return response()->json($updatedBeritaAcara);
     }
 
+    /**
+     * Memperbarui jadwal sesi CBT, konfigurasi paket/acak, dan daftar soal (khusus guru pengampu).
+     */
     public function sesiAsesmenUpdate(Request $request, int $id_sesi): JsonResponse
     {
         $guruId = $request->user()->guru->id_guru;
@@ -1257,6 +1599,7 @@ class GuruController extends Controller
             'durasi_menit' => ['required', 'integer', 'min:1'],
             'target_bobot_total' => ['nullable', 'numeric', 'min:1'],
             'boleh_ulang' => ['sometimes', 'boolean'],
+            'maks_percobaan' => ['nullable', 'integer', 'min:2', 'max:100'],
             'tampilkan_kunci' => ['sometimes', 'boolean'],
             'distribusi_paket' => ['sometimes', 'boolean'],
             'acak_soal' => ['sometimes', 'boolean'],
@@ -1279,6 +1622,9 @@ class GuruController extends Controller
             'waktu_selesai.after' => 'Waktu selesai harus setelah waktu mulai.',
             'durasi_menit.required' => 'Durasi ujian wajib diisi.',
             'durasi_menit.min' => 'Durasi ujian minimal 1 menit.',
+            'maks_percobaan.integer' => 'Batas maksimal pengerjaan harus berupa angka bulat.',
+            'maks_percobaan.min' => 'Batas maksimal pengerjaan ulang minimal 2 kali (1x awal + 1x ulang).',
+            'maks_percobaan.max' => 'Batas maksimal pengerjaan tidak boleh lebih dari 100 kali.',
             'soal.required' => 'Pilih minimal satu soal untuk jadwal CBT ini.',
             'soal.min' => 'Pilih minimal satu soal untuk jadwal CBT ini.',
         ]);
@@ -1287,6 +1633,12 @@ class GuruController extends Controller
         $this->ensureGuruMengampuKelasDanMapel($guruId, (int) $data['id_kelas'], (int) $data['id_mapel']);
 
         $sesiAsesmen = \Illuminate\Support\Facades\DB::transaction(function () use ($sesi, $data) {
+            $bolehUlang = (bool) ($data['boleh_ulang'] ?? $sesi->boleh_ulang);
+            $maksPercobaan = $bolehUlang
+                ? (array_key_exists('maks_percobaan', $data)
+                    ? (!empty($data['maks_percobaan']) ? (int) $data['maks_percobaan'] : null)
+                    : $sesi->maks_percobaan)
+                : null;
             $sesi->update([
                 'id_kelas' => $data['id_kelas'],
                 'id_mapel' => $data['id_mapel'],
@@ -1296,7 +1648,8 @@ class GuruController extends Controller
                 'waktu_selesai' => $data['waktu_selesai'],
                 'durasi_menit' => $data['durasi_menit'],
                 'target_bobot_total' => $data['target_bobot_total'] ?? $sesi->target_bobot_total ?? 100,
-                'boleh_ulang' => $data['boleh_ulang'] ?? $sesi->boleh_ulang,
+                'boleh_ulang' => $bolehUlang,
+                'maks_percobaan' => $maksPercobaan,
                 'tampilkan_kunci' => $data['tampilkan_kunci'] ?? $sesi->tampilkan_kunci,
                 'distribusi_paket' => $data['distribusi_paket'] ?? $sesi->distribusi_paket ?? false,
                 'acak_soal' => $data['acak_soal'] ?? $sesi->acak_soal ?? false,
@@ -1324,6 +1677,9 @@ class GuruController extends Controller
         return response()->json($sesiAsesmen);
     }
 
+    /**
+     * Menghapus jadwal sesi CBT beserta relasi terkait (khusus guru pengampu).
+     */
     public function sesiAsesmenDestroy(Request $request, int $id_sesi): JsonResponse
     {
         $guruId = $request->user()->guru->id_guru;
@@ -1440,6 +1796,9 @@ class GuruController extends Controller
         return response()->json(['data' => $analisisArray]);
     }
 
+    /**
+     * Menyediakan data Dashboard Guru: kartu KPI, jadwal ujian mendatang, dan 5 jenis grafik ringkasan.
+     */
     public function dashboardSummary(Request $request): JsonResponse
     {
         $guruId = $request->user()->guru->id_guru;
@@ -1607,6 +1966,10 @@ class GuruController extends Controller
         ]);
     }
 
+    /**
+     * Menyediakan data halaman Analitik Guru: Tren Nilai Individu (cakupan 'kelas' atau longitudinal
+     * lintas kelas 'semua' X-XII), jejak kelas siswa, diagnostik AI, dan grafik Ketuntasan KKM.
+     */
     public function analyticsData(Request $request): JsonResponse
     {
         $guruId = $request->user()->guru->id_guru;
@@ -1781,6 +2144,9 @@ class GuruController extends Controller
         ]);
     }
 
+    /**
+     * Memperbarui standar nilai KKM pada penugasan pembelajaran milik guru.
+     */
     public function updateKkm(Request $request, int $id_penugasan): JsonResponse
     {
         $guruId = $request->user()->guru->id_guru;
@@ -1801,6 +2167,9 @@ class GuruController extends Controller
         ]);
     }
 
+    /**
+     * Mengambil log pelanggaran anti-cheat CBT untuk sesi tertentu (dapat diakses pengampu & wali kelas).
+     */
     public function getLogPelanggaran(Request $request, int $id_sesi): JsonResponse
     {
         $guruId = $request->user()->guru->id_guru;
@@ -1816,6 +2185,10 @@ class GuruController extends Controller
         return response()->json($logs);
     }
 
+    /**
+     * Membuka kunci (unlock) siswa yang terblokir pelanggaran CBT (is_resolved = true)
+     * agar siswa dapat melanjutkan ujian; diizinkan bagi guru pengampu maupun wali kelas.
+     */
     public function unlockSiswaCbt(Request $request, int $id_sesi, int $id_siswa): JsonResponse
     {
         $guruId = $request->user()->guru->id_guru;
@@ -1850,6 +2223,10 @@ class GuruController extends Controller
         }
     }
 
+    /**
+     * Memeriksa apakah guru benar-benar mengampu pasangan kelas + mapel tertentu
+     * (digunakan membedakan guru pengampu penuh vs wali kelas mode pantau read-only).
+     */
     protected function isGuruMengampuKelasDanMapel(int $guruId, int $idKelas, int $idMapel): bool
     {
         return PenugasanPembelajaran::query()
@@ -1860,6 +2237,10 @@ class GuruController extends Controller
             ->exists();
     }
 
+    /**
+     * Penjaga otorisasi backend: mengembalikan 403 Forbidden jika Wali Kelas mencoba
+     * mengubah/menghapus/menilai sesi CBT mata pelajaran milik guru lain.
+     */
     protected function ensureGuruBolehKelolaSesi(
         int $guruId,
         SesiAsesmen $sesi,

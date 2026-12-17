@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useMemo } from 'react';
+import React, { useState, useEffect, useMemo, useRef } from 'react';
 import DashboardLayout from '../components/layout/DashboardLayout';
 import StatCard from '../components/ui/StatCard';
 import { apiFetch, apiBase, getMediaUrl } from '../lib/api';
@@ -22,6 +22,15 @@ export default function GuruJadwalCbtPage({ session, onLogout }) {
     const [sesiLogs, setSesiLogs] = useState([]);
     const [detailActiveTab, setDetailActiveTab] = useState('siswa');
     const [expandedSiswaId, setExpandedSiswaId] = useState(null);
+    const validasiPollTimerRef = useRef(null);
+
+    useEffect(() => {
+        return () => {
+            if (validasiPollTimerRef.current) {
+                clearTimeout(validasiPollTimerRef.current);
+            }
+        };
+    }, []);
     const [sesiForm, setSesiForm] = useState({
         id_kelas: '',
         id_mapel: '',
@@ -32,6 +41,7 @@ export default function GuruJadwalCbtPage({ session, onLogout }) {
         durasi_menit: 60,
         target_bobot_total: 100,
         boleh_ulang: false,
+        maks_percobaan: '',
         tampilkan_kunci: true,
         distribusi_paket: false,
         acak_soal: false,
@@ -124,6 +134,10 @@ export default function GuruJadwalCbtPage({ session, onLogout }) {
     const [editingScoreId, setEditingScoreId] = useState(null);
     const [editScoreValue, setEditScoreValue] = useState('');
     const [unsavedChanges, setUnsavedChanges] = useState(false);
+    const [unvalidatedSiswaIds, setUnvalidatedSiswaIds] = useState([]);
+    const [unvalidatedCountBySesi, setUnvalidatedCountBySesi] = useState({});
+    const [unsavedModalMode, setUnsavedModalMode] = useState('unsaved');
+    const [pendingClearUnvalidatedScope, setPendingClearUnvalidatedScope] = useState(null);
     const [pendingAction, setPendingAction] = useState(null);
     const [isUnsavedModalOpen, setIsUnsavedModalOpen] = useState(false);
     const [isValidasiModalOpen, setIsValidasiModalOpen] = useState(false);
@@ -467,8 +481,39 @@ export default function GuruJadwalCbtPage({ session, onLogout }) {
     };
     const closeSuccessPopup = () => setSuccessPopup(null);
 
-    const requestAction = (actionFn) => {
-        if (unsavedChanges) {
+    useEffect(() => {
+        const hasPendingWork = Boolean(sesiDetailData) && (unsavedChanges || unvalidatedSiswaIds.length > 0);
+        if (!hasPendingWork) return undefined;
+
+        const handleBeforeUnload = (event) => {
+            event.preventDefault();
+            event.returnValue = '';
+        };
+
+        window.addEventListener('beforeunload', handleBeforeUnload);
+        return () => window.removeEventListener('beforeunload', handleBeforeUnload);
+    }, [sesiDetailData, unsavedChanges, unvalidatedSiswaIds]);
+
+    const requestAction = (actionFn, options = {}) => {
+        const {
+            checkUnvalidated = false,
+            siswaId = null,
+            clearUnvalidatedOnConfirm = false,
+        } = options;
+        const hasUnvalidated = checkUnvalidated
+            ? (siswaId !== null ? unvalidatedSiswaIds.includes(siswaId) : unvalidatedSiswaIds.length > 0)
+            : false;
+
+        if (unsavedChanges || hasUnvalidated) {
+            const mode = unsavedChanges && hasUnvalidated
+                ? 'both'
+                : unsavedChanges
+                    ? 'unsaved'
+                    : 'unvalidated';
+            setUnsavedModalMode(mode);
+            setPendingClearUnvalidatedScope(
+                clearUnvalidatedOnConfirm ? (siswaId !== null ? siswaId : 'ALL') : null
+            );
             setPendingAction(() => actionFn);
             setIsUnsavedModalOpen(true);
         } else {
@@ -481,6 +526,13 @@ export default function GuruJadwalCbtPage({ session, onLogout }) {
         setUnsavedChanges(false);
         setEditingScoreId(null);
         setEditScoreValue('');
+        if (pendingClearUnvalidatedScope === 'ALL') {
+            setUnvalidatedSiswaIds([]);
+        } else if (pendingClearUnvalidatedScope !== null) {
+            const targetId = pendingClearUnvalidatedScope;
+            setUnvalidatedSiswaIds(prev => prev.filter(id => id !== targetId));
+        }
+        setPendingClearUnvalidatedScope(null);
         if (pendingAction) {
             pendingAction();
             setPendingAction(null);
@@ -489,7 +541,36 @@ export default function GuruJadwalCbtPage({ session, onLogout }) {
 
     const cancelPendingAction = () => {
         setIsUnsavedModalOpen(false);
+        setPendingClearUnvalidatedScope(null);
         setPendingAction(null);
+    };
+
+    const closeSesiDetail = () => {
+        if (sesiDetailLoading) return;
+        const closingSesiId = sesiDetailData?.sesi?.id_sesi;
+        const remainingUnvalidatedCount = unvalidatedSiswaIds.length;
+        requestAction(() => {
+            if (closingSesiId) {
+                setUnvalidatedCountBySesi(prev => ({
+                    ...prev,
+                    [closingSesiId]: remainingUnvalidatedCount,
+                }));
+            }
+            setSesiDetailData(null);
+            setExpandedSiswaId(null);
+            setDetailSiswaSearch('');
+            setDetailSiswaStatus('');
+            setDetailSiswaSort('');
+            setUnvalidatedSiswaIds([]);
+        }, { checkUnvalidated: true, clearUnvalidatedOnConfirm: true });
+    };
+
+    const handleSwitchDetailTab = (nextTab) => {
+        if (nextTab === detailActiveTab) return;
+        const isLeavingSiswaTab = detailActiveTab === 'siswa';
+        requestAction(() => {
+            setDetailActiveTab(nextTab);
+        }, { checkUnvalidated: isLeavingSiswaTab, clearUnvalidatedOnConfirm: false });
     };
 
     const handleEditScore = (id_detail, initialScore) => {
@@ -504,30 +585,146 @@ export default function GuruJadwalCbtPage({ session, onLogout }) {
         setUnsavedChanges(false);
     };
 
-    const handleSaveScore = async (id_sesi, id_detail, id_siswa) => {
+    const handleSaveScore = async (id_sesi, id_detail, id_siswa, maxBobot = null, percobaanKe = null) => {
+        const parsedScore = editScoreValue === '' ? NaN : Number(editScoreValue);
+        const maxLimit = maxBobot !== null && maxBobot !== undefined ? Number(maxBobot) : NaN;
+
+        if (editScoreValue === '' || Number.isNaN(parsedScore)) {
+            showSuccessPopup('Skor Tidak Valid', 'Skor wajib diisi dengan angka yang valid.', 'error');
+            return;
+        }
+        if (parsedScore < 0) {
+            showSuccessPopup('Skor Tidak Valid', 'Skor tidak boleh kurang dari 0.', 'error');
+            return;
+        }
+        if (!Number.isNaN(maxLimit) && parsedScore > maxLimit) {
+            showSuccessPopup('Skor Melebihi Batas', `Skor tidak boleh melebihi bobot maksimal soal (${maxBobot}).`, 'error');
+            return;
+        }
+
         try {
+            const payload = { skor: parsedScore };
+            if (percobaanKe !== null && percobaanKe !== undefined) {
+                payload.percobaan_ke = percobaanKe;
+            }
             const res = await apiFetch(`/api/guru/sesi-asesmen/${id_sesi}/jawaban/${id_detail}/siswa/${id_siswa}/score`, session, {
                 method: 'PUT',
-                body: JSON.stringify({ skor: editScoreValue }),
+                body: JSON.stringify(payload),
             });
             setSesiDetailData(prev => {
                 if (!prev) return prev;
-                const newData = { ...prev };
-                const siswaIndex = newData.siswa.findIndex(s => s.id_siswa === id_siswa);
-                if (siswaIndex !== -1) {
-                    const detailIndex = newData.siswa[siswaIndex].detail_jawaban.findIndex(d => d.id_detail === id_detail);
-                    if (detailIndex !== -1) {
-                        newData.siswa[siswaIndex].detail_jawaban[detailIndex].skor_diperoleh = res.skor_diperoleh;
-                        newData.siswa[siswaIndex].detail_jawaban[detailIndex].is_correct = res.is_correct;
+                const updatedSkor = Number(res.skor_diperoleh);
+                const updatedIsCorrect = Boolean(res.is_correct);
+                const updatedTotalSkor = Number(res.total_skor_baru);
+                const updatedPercobaanKe = res.percobaan_diperbarui?.percobaan_ke ?? percobaanKe ?? null;
+
+                const nextSiswa = prev.siswa.map((s) => {
+                    if (s.id_siswa !== id_siswa) return s;
+
+                    let nextRiwayat = s.riwayat_percobaan;
+                    if (Array.isArray(s.riwayat_percobaan) && s.riwayat_percobaan.length > 0) {
+                        const targetKe = updatedPercobaanKe ?? s.percobaan_tertinggi ?? s.riwayat_percobaan[s.riwayat_percobaan.length - 1].percobaan_ke;
+                        nextRiwayat = s.riwayat_percobaan.map((p) => {
+                            if (p.percobaan_ke !== targetKe) return p;
+                            const nextDataJawaban = Array.isArray(p.data_jawaban)
+                                ? p.data_jawaban.map((dj) =>
+                                    Number(dj.id_detail) === Number(id_detail)
+                                        ? { ...dj, skor_diperoleh: updatedSkor, is_correct: updatedIsCorrect }
+                                        : dj
+                                )
+                                : p.data_jawaban;
+                            return {
+                                ...p,
+                                total_skor: res.percobaan_diperbarui ? Number(res.percobaan_diperbarui.total_skor) : updatedTotalSkor,
+                                jumlah_benar: res.percobaan_diperbarui ? Number(res.percobaan_diperbarui.jumlah_benar) : p.jumlah_benar,
+                                jumlah_salah: res.percobaan_diperbarui ? Number(res.percobaan_diperbarui.jumlah_salah) : p.jumlah_salah,
+                                data_jawaban: nextDataJawaban,
+                            };
+                        });
                     }
-                    newData.siswa[siswaIndex].total_skor = res.total_skor_baru;
-                }
-                return newData;
+
+                    const nextPercobaanTertinggi = res.percobaan_tertinggi ?? s.percobaan_tertinggi ?? 1;
+                    const highestAttempt = Array.isArray(nextRiwayat)
+                        ? nextRiwayat.find((p) => p.percobaan_ke === nextPercobaanTertinggi)
+                        : null;
+
+                    let nextDetailJawaban = s.detail_jawaban;
+                    if (highestAttempt && Array.isArray(highestAttempt.data_jawaban) && highestAttempt.data_jawaban.length > 0) {
+                        const highestMap = new Map(highestAttempt.data_jawaban.map((d) => [Number(d.id_detail), d]));
+                        nextDetailJawaban = Array.isArray(s.detail_jawaban)
+                            ? s.detail_jawaban.map((d) => {
+                                const matched = highestMap.get(Number(d.id_detail));
+                                return matched
+                                    ? {
+                                        ...d,
+                                        jawaban_siswa: matched.jawaban_siswa ?? d.jawaban_siswa,
+                                        skor_diperoleh: Number(matched.skor_diperoleh),
+                                        is_correct: Boolean(matched.is_correct),
+                                    }
+                                    : d;
+                            })
+                            : s.detail_jawaban;
+                    } else if (Array.isArray(s.detail_jawaban)) {
+                        nextDetailJawaban = s.detail_jawaban.map((d) =>
+                            Number(d.id_detail) === Number(id_detail)
+                                ? { ...d, skor_diperoleh: updatedSkor, is_correct: updatedIsCorrect }
+                                : d
+                        );
+                    }
+
+                    const nextJawabanTerpakai = highestAttempt && Array.isArray(highestAttempt.data_jawaban) && highestAttempt.data_jawaban.length > 0
+                        ? highestAttempt.data_jawaban.map((d) => ({
+                            id_detail: Number(d.id_detail),
+                            jawaban_siswa: d.jawaban_siswa ?? null,
+                            is_correct: Boolean(d.is_correct),
+                            skor_diperoleh: Number(d.skor_diperoleh ?? 0),
+                        }))
+                        : nextDetailJawaban;
+
+                    const nextJumlahBenar = res.jumlah_benar_baru !== undefined
+                        ? Number(res.jumlah_benar_baru)
+                        : (Array.isArray(nextDetailJawaban) ? nextDetailJawaban.filter((d) => d.is_correct).length : s.jumlah_benar);
+
+                    return {
+                        ...s,
+                        perlu_validasi: res.perlu_validasi !== undefined ? Boolean(res.perlu_validasi) : true,
+                        total_skor: updatedTotalSkor,
+                        jumlah_benar: nextJumlahBenar,
+                        percobaan_tertinggi: nextPercobaanTertinggi,
+                        riwayat_percobaan: nextRiwayat,
+                        detail_jawaban: nextDetailJawaban,
+                        jawaban_terpakai: nextJawabanTerpakai,
+                    };
+                });
+
+                const skorSemua = nextSiswa
+                    .filter((s) => s.status === 'sudah')
+                    .map((s) => Number(s.total_skor) || 0);
+                const nextStatistik = prev.statistik ? {
+                    ...prev.statistik,
+                    rata_rata_skor: skorSemua.length > 0 ? Number((skorSemua.reduce((a, b) => a + b, 0) / skorSemua.length).toFixed(2)) : 0,
+                    skor_tertinggi: skorSemua.length > 0 ? Number(Math.max(...skorSemua).toFixed(2)) : 0,
+                    skor_terendah: skorSemua.length > 0 ? Number(Math.min(...skorSemua).toFixed(2)) : 0,
+                } : prev.statistik;
+
+                return {
+                    ...prev,
+                    siswa: nextSiswa,
+                    statistik: nextStatistik,
+                };
             });
             setEditingScoreId(null);
             setEditScoreValue('');
             setUnsavedChanges(false);
-            showSuccessPopup('Sukses', 'Skor berhasil diperbarui.');
+            const shouldMarkUnvalidated = res.perlu_validasi !== undefined ? Boolean(res.perlu_validasi) : true;
+            if (shouldMarkUnvalidated) {
+                setUnvalidatedSiswaIds(prev => {
+                    const next = prev.includes(id_siswa) ? prev : [...prev, id_siswa];
+                    setUnvalidatedCountBySesi(counts => ({ ...counts, [id_sesi]: next.length }));
+                    return next;
+                });
+            }
+            showSuccessPopup('Sukses', 'Skor berhasil diperbarui. Jangan lupa klik "Validasi Nilai" setelah selesai menilai esai siswa ini agar Analisis Diagnostik AI diperbarui.');
         } catch (error) {
             console.error('Failed to update score:', error);
             showSuccessPopup('Gagal Memperbarui Skor', error?.message || 'Gagal memperbarui skor.', 'error');
@@ -536,15 +733,71 @@ export default function GuruJadwalCbtPage({ session, onLogout }) {
 
     const handleValidasiNilai = async () => {
         if (!validasiSiswaId || !sesiDetailData?.sesi?.id_sesi) return;
+        const targetSesiId = sesiDetailData.sesi.id_sesi;
+        const targetSiswaId = validasiSiswaId;
         setValidasiLoading(true);
         try {
-            const res = await apiFetch(`/api/guru/sesi-asesmen/${sesiDetailData.sesi.id_sesi}/validasi-nilai/${validasiSiswaId}`, session, {
+            const res = await apiFetch(`/api/guru/sesi-asesmen/${targetSesiId}/validasi-nilai/${targetSiswaId}`, session, {
                 method: 'POST'
             });
             setIsValidasiModalOpen(false);
+            setUnvalidatedSiswaIds(prev => {
+                const next = prev.filter(id => id !== targetSiswaId);
+                setUnvalidatedCountBySesi(counts => ({ ...counts, [targetSesiId]: next.length }));
+                return next;
+            });
+            setSesiDetailData(prev => {
+                if (!prev || prev.sesi?.id_sesi !== targetSesiId) return prev;
+                return {
+                    ...prev,
+                    siswa: prev.siswa.map((s) =>
+                        s.id_siswa === targetSiswaId
+                            ? {
+                                ...s,
+                                perlu_validasi: false,
+                                ...(res?.analisis_diagnostik ? { analisis_diagnostik: res.analisis_diagnostik } : {}),
+                            }
+                            : s
+                    ),
+                };
+            });
             if (res?.status === 'unchanged') {
                 showSuccessPopup('Info', res.message);
             } else {
+                if (res?.analisis_diagnostik) {
+                    if (res.analisis_diagnostik.narasi_kekuatan === 'Sedang diproses oleh AI...') {
+                        const pollAnalisis = (attempt = 1) => {
+                            if (validasiPollTimerRef.current) {
+                                clearTimeout(validasiPollTimerRef.current);
+                            }
+                            validasiPollTimerRef.current = setTimeout(async () => {
+                                try {
+                                    const freshDetail = await apiFetch(`/api/guru/sesi-asesmen/${targetSesiId}/detail`, session);
+                                    const updatedSiswa = freshDetail?.siswa?.find((s) => s.id_siswa === targetSiswaId);
+                                    if (updatedSiswa?.analisis_diagnostik) {
+                                        setSesiDetailData(prev => {
+                                            if (!prev || prev.sesi?.id_sesi !== targetSesiId) return prev;
+                                            return {
+                                                ...prev,
+                                                siswa: prev.siswa.map((s) =>
+                                                    s.id_siswa === targetSiswaId
+                                                        ? { ...s, analisis_diagnostik: updatedSiswa.analisis_diagnostik }
+                                                        : s
+                                                ),
+                                            };
+                                        });
+                                        if (updatedSiswa.analisis_diagnostik.narasi_kekuatan === 'Sedang diproses oleh AI...' && attempt < 4) {
+                                            pollAnalisis(attempt + 1);
+                                        }
+                                    }
+                                } catch {
+                                    // Abaikan error polling latar belakang
+                                }
+                            }, 4000);
+                        };
+                        pollAnalisis(1);
+                    }
+                }
                 showSuccessPopup('Validasi Berhasil', res?.message || 'Nilai berhasil divalidasi dan analisis diagnostik sedang diperbarui.');
             }
         } catch (error) {
@@ -594,6 +847,14 @@ export default function GuruJadwalCbtPage({ session, onLogout }) {
                 return;
             }
 
+            if (sesiForm.boleh_ulang && sesiForm.maks_percobaan !== '' && sesiForm.maks_percobaan !== null) {
+                const parsedMaks = Number(sesiForm.maks_percobaan);
+                if (!Number.isInteger(parsedMaks) || parsedMaks < 2 || parsedMaks > 100) {
+                    showSuccessPopup('Validasi Gagal', 'Batas maksimal pengerjaan ulang harus berupa angka bulat antara 2 sampai 100 (atau kosongkan jika tanpa batas).', 'error');
+                    return;
+                }
+            }
+
             const isEditing = editingSesiId !== null;
 
             await apiFetch(isEditing ? `/api/guru/sesi-asesmen/${editingSesiId}` : '/api/guru/sesi-asesmen', session, {
@@ -609,6 +870,9 @@ export default function GuruJadwalCbtPage({ session, onLogout }) {
                     durasi_menit: Number(sesiForm.durasi_menit),
                     target_bobot_total: Number(sesiForm.target_bobot_total) > 0 ? Number(sesiForm.target_bobot_total) : 100,
                     boleh_ulang: sesiForm.boleh_ulang,
+                    maks_percobaan: sesiForm.boleh_ulang && sesiForm.maks_percobaan !== '' && sesiForm.maks_percobaan !== null
+                        ? Number(sesiForm.maks_percobaan)
+                        : null,
                     tampilkan_kunci: sesiForm.tampilkan_kunci,
                     distribusi_paket: !!sesiForm.distribusi_paket,
                     acak_soal: !!sesiForm.acak_soal,
@@ -623,7 +887,7 @@ export default function GuruJadwalCbtPage({ session, onLogout }) {
             setSelectedSoalMap({});
             setAutoDistributeBobot(true);
             setSesiForm({
-                id_kelas: '', id_mapel: '', tipe_soal: '', jenis_asesmen: 'ujian', waktu_mulai: '', waktu_selesai: '', durasi_menit: 60, target_bobot_total: 100, boleh_ulang: false, tampilkan_kunci: true, distribusi_paket: false, acak_soal: false, token: ''
+                id_kelas: '', id_mapel: '', tipe_soal: '', jenis_asesmen: 'ujian', waktu_mulai: '', waktu_selesai: '', durasi_menit: 60, target_bobot_total: 100, boleh_ulang: false, maks_percobaan: '', tampilkan_kunci: true, distribusi_paket: false, acak_soal: false, token: ''
             });
             setBankSearch('');
             setBankFilterPaket('');
@@ -648,6 +912,7 @@ export default function GuruJadwalCbtPage({ session, onLogout }) {
             durasi_menit: item.durasi_menit || 60,
             target_bobot_total: item.target_bobot_total ? Number(item.target_bobot_total) : 100,
             boleh_ulang: !!item.boleh_ulang,
+            maks_percobaan: item.boleh_ulang && item.maks_percobaan ? String(item.maks_percobaan) : '',
             tampilkan_kunci: item.tampilkan_kunci !== undefined ? !!item.tampilkan_kunci : true,
             distribusi_paket: !!item.distribusi_paket,
             acak_soal: !!item.acak_soal,
@@ -714,6 +979,7 @@ export default function GuruJadwalCbtPage({ session, onLogout }) {
                 if (!keepTab) {
                     setDetailActiveTab('siswa');
                     setExpandedSiswaId(null);
+                    setUnvalidatedSiswaIds([]);
                 }
                 
                 const [data, logs] = await Promise.all([
@@ -723,13 +989,21 @@ export default function GuruJadwalCbtPage({ session, onLogout }) {
                 
                 setSesiDetailData(data);
                 setSesiLogs(logs || []);
+                const backendUnvalidated = (data?.siswa || [])
+                    .filter((s) => Boolean(s.perlu_validasi))
+                    .map((s) => s.id_siswa);
+                setUnvalidatedSiswaIds(backendUnvalidated);
+                setUnvalidatedCountBySesi(prev => ({
+                    ...prev,
+                    [idSesi]: backendUnvalidated.length,
+                }));
             } catch (err) {
                 console.error("Failed to fetch sesi detail", err);
                 showSuccessPopup('Gagal', err.message || 'Gagal memuat detail sesi.');
             } finally {
                 setSesiDetailLoading(false);
             }
-        });
+        }, { checkUnvalidated: !keepTab, clearUnvalidatedOnConfirm: !keepTab });
     };
 
     const getSesiStatus = (waktuMulai, waktuSelesai) => {
@@ -890,7 +1164,7 @@ export default function GuruJadwalCbtPage({ session, onLogout }) {
                                     setSelectedSoalMap({});
                                     setAutoDistributeBobot(true);
                                     setSesiForm({
-                                        id_kelas: '', id_mapel: '', tipe_soal: '', jenis_asesmen: 'ujian', waktu_mulai: '', waktu_selesai: '', durasi_menit: 60, target_bobot_total: 100, boleh_ulang: false, tampilkan_kunci: true, distribusi_paket: false, acak_soal: false, token: ''
+                                        id_kelas: '', id_mapel: '', tipe_soal: '', jenis_asesmen: 'ujian', waktu_mulai: '', waktu_selesai: '', durasi_menit: 60, target_bobot_total: 100, boleh_ulang: false, maks_percobaan: '', tampilkan_kunci: true, distribusi_paket: false, acak_soal: false, token: ''
                                     });
                                     setIsSesiModalOpen(true);
                                 }}
@@ -927,6 +1201,9 @@ export default function GuruJadwalCbtPage({ session, onLogout }) {
                                     const status = getSesiStatus(item.waktu_mulai, item.waktu_selesai);
                                     const isActiveRow = status.label === 'Aktif';
                                     const canManage = canManageSesi(item);
+                                    const sesiUnvalidatedCount = unvalidatedCountBySesi[item.id_sesi] !== undefined
+                                        ? unvalidatedCountBySesi[item.id_sesi]
+                                        : Number(item.belum_validasi_count || 0);
                                     
                                     return (
                                         <tr key={item.id_sesi} className={`align-top transition-colors ${isActiveRow ? 'bg-blue-50/80 hover:bg-blue-50/100' : 'hover:bg-slate-50/70'}`}>
@@ -936,6 +1213,11 @@ export default function GuruJadwalCbtPage({ session, onLogout }) {
                                                 {!canManage && (
                                                     <span className="mt-1.5 inline-flex items-center gap-1 rounded-full border border-indigo-200 bg-indigo-50 px-2.5 py-0.5 text-[10px] font-bold text-indigo-700 whitespace-nowrap">
                                                         👁 Mode Pantau (Wali Kelas)
+                                                    </span>
+                                                )}
+                                                {canManage && sesiUnvalidatedCount > 0 && (
+                                                    <span className="mt-1.5 inline-flex items-center gap-1 rounded-full border border-amber-300 bg-amber-50 px-2.5 py-0.5 text-[10px] font-bold text-amber-800 whitespace-nowrap">
+                                                        ⚠️ {sesiUnvalidatedCount} Belum Divalidasi
                                                     </span>
                                                 )}
                                             </td>
@@ -952,7 +1234,9 @@ export default function GuruJadwalCbtPage({ session, onLogout }) {
                                         <td className="px-5 py-4 text-slate-600">{item.durasi_menit} mnt</td>
                                         <td className="px-5 py-4 text-center">
                                             {item.boleh_ulang ? (
-                                                <span className="inline-flex items-center rounded-full bg-primary/5 px-2.5 py-0.5 text-xs font-semibold text-primary">Boleh</span>
+                                                <span className="inline-flex items-center rounded-full bg-primary/5 px-2.5 py-0.5 text-xs font-semibold text-primary whitespace-nowrap">
+                                                    {item.maks_percobaan ? `Maks. ${item.maks_percobaan}x` : 'Boleh (∞)'}
+                                                </span>
                                             ) : (
                                                 <span className="inline-flex items-center rounded-full bg-slate-100 px-2.5 py-0.5 text-xs font-semibold text-slate-500">Sekali</span>
                                             )}
@@ -991,7 +1275,7 @@ export default function GuruJadwalCbtPage({ session, onLogout }) {
 
                 {/* Detail Modal */}
                 {(sesiDetailData || sesiDetailLoading) && (
-                    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 backdrop-blur-sm p-4" onClick={() => !sesiDetailLoading && setSesiDetailData(null)}>
+                    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 backdrop-blur-sm p-4" onClick={closeSesiDetail}>
                         <div className="w-full max-w-5xl max-h-[90vh] flex flex-col rounded-3xl bg-white shadow-xl" onClick={(e) => e.stopPropagation()}>
                             {sesiDetailLoading ? (
                                 <div className="flex items-center justify-center py-20">
@@ -1019,12 +1303,7 @@ export default function GuruJadwalCbtPage({ session, onLogout }) {
                                                 )}
                                             </p>
                                         </div>
-                                        <button onClick={() => {
-                                            setSesiDetailData(null);
-                                            setDetailSiswaSearch('');
-                                            setDetailSiswaStatus('');
-                                            setDetailSiswaSort('');
-                                        }} className="text-2xl text-slate-400 hover:text-slate-600">&times;</button>
+                                        <button type="button" aria-label="Tutup detail sesi" onClick={closeSesiDetail} className="text-2xl text-slate-400 hover:text-slate-600">&times;</button>
                                     </div>
                                     <div className="p-6 space-y-6 overflow-y-auto">
                                         {!canManageDetail && (
@@ -1216,13 +1495,15 @@ export default function GuruJadwalCbtPage({ session, onLogout }) {
                                         {/* Tabs Modal */}
                                         <div className="flex border-b border-border mt-4">
                                             <button 
-                                                onClick={() => setDetailActiveTab('siswa')}
+                                                type="button"
+                                                onClick={() => handleSwitchDetailTab('siswa')}
                                                 className={`px-6 py-3 text-sm font-bold transition-colors border-b-2 ${detailActiveTab === 'siswa' ? 'border-primary text-primary' : 'border-transparent text-slate-500 hover:text-slate-700 hover:border-slate-300'}`}
                                             >
                                                 👥 Status Siswa
                                             </button>
                                             <button 
-                                                onClick={() => setDetailActiveTab('log')}
+                                                type="button"
+                                                onClick={() => handleSwitchDetailTab('log')}
                                                 className={`px-6 py-3 text-sm font-bold transition-colors border-b-2 ${detailActiveTab === 'log' ? 'border-primary text-primary' : 'border-transparent text-slate-500 hover:text-slate-700 hover:border-slate-300'}`}
                                             >
                                                 ⚠️ Log Pelanggaran CBT
@@ -1330,7 +1611,12 @@ export default function GuruJadwalCbtPage({ session, onLogout }) {
                                                                                     <svg className="w-3 h-3 text-blue-600" fill="none" viewBox="0 0 24 24" stroke="currentColor">
                                                                                         <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15" />
                                                                                     </svg>
-                                                                                    {sw.jumlah_percobaan || 1}x Pengerjaan
+                                                                                    {sw.jumlah_percobaan || 1}{sesiDetailData.sesi?.boleh_ulang && sesiDetailData.sesi?.maks_percobaan ? `/${sesiDetailData.sesi.maks_percobaan}` : ''}x Pengerjaan
+                                                                                </span>
+                                                                            )}
+                                                                            {unvalidatedSiswaIds.includes(sw.id_siswa) && (
+                                                                                <span className="inline-flex items-center gap-1 rounded-md bg-amber-50 px-2 py-0.5 text-[11px] font-bold text-amber-700 border border-amber-300">
+                                                                                    ⚠️ Belum Divalidasi
                                                                                 </span>
                                                                             )}
                                                                         </div>
@@ -1386,7 +1672,18 @@ export default function GuruJadwalCbtPage({ session, onLogout }) {
                                                                                 </button>
                                                                             )}
                                                                             {sw.status === 'sudah' && (
-                                                                                <button onClick={() => requestAction(() => setExpandedSiswaId(expandedSiswaId === sw.id_siswa ? null : sw.id_siswa))} className="inline-flex items-center justify-center rounded-lg bg-primary px-3 py-1.5 text-xs font-semibold text-white shadow-sm transition-colors hover:bg-primary/60 focus:outline-none focus:ring-2 focus:ring-primary focus:ring-offset-1">
+                                                                                <button
+                                                                                    type="button"
+                                                                                    onClick={() => requestAction(
+                                                                                        () => setExpandedSiswaId(expandedSiswaId === sw.id_siswa ? null : sw.id_siswa),
+                                                                                        {
+                                                                                            checkUnvalidated: expandedSiswaId !== null,
+                                                                                            siswaId: expandedSiswaId,
+                                                                                            clearUnvalidatedOnConfirm: false,
+                                                                                        }
+                                                                                    )}
+                                                                                    className="inline-flex items-center justify-center rounded-lg bg-primary px-3 py-1.5 text-xs font-semibold text-white shadow-sm transition-colors hover:bg-primary/60 focus:outline-none focus:ring-2 focus:ring-primary focus:ring-offset-1"
+                                                                                >
                                                                                     {expandedSiswaId === sw.id_siswa ? 'Tutup' : 'Lihat Jawaban'}
                                                                                 </button>
                                                                             )}
@@ -1426,7 +1723,7 @@ export default function GuruJadwalCbtPage({ session, onLogout }) {
                                                                                                     <button
                                                                                                         key={p.percobaan_ke}
                                                                                                         type="button"
-                                                                                                        onClick={() => setSelectedAttemptBySiswa(prev => ({ ...prev, [sw.id_siswa]: p.percobaan_ke }))}
+                                                                                                        onClick={() => requestAction(() => setSelectedAttemptBySiswa(prev => ({ ...prev, [sw.id_siswa]: p.percobaan_ke })))}
                                                                                                         className={`text-left rounded-lg border p-2.5 transition-all cursor-pointer ${
                                                                                                             isSelected
                                                                                                                 ? 'bg-white border-primary shadow-sm ring-2 ring-primary/60'
@@ -1507,7 +1804,12 @@ export default function GuruJadwalCbtPage({ session, onLogout }) {
                                                                                             return v || '-'; 
                                                                                         };
                                                                                         const isEsai = soal.jenis_soal === 'esai' || soal.jenis_soal === 'essay';
-                                                                                        const kemiripan = (dj?.skor_diperoleh || 0) / soal.bobot_nilai;
+                                                                                        const maxBobotNum = Number(soal.bobot_nilai) || 0;
+                                                                                        const kemiripan = maxBobotNum > 0 ? (Number(dj?.skor_diperoleh) || 0) / maxBobotNum : 0;
+                                                                                        const parsedEditScore = editScoreValue === '' ? NaN : Number(editScoreValue);
+                                                                                        const isEditTooHigh = !Number.isNaN(parsedEditScore) && parsedEditScore > maxBobotNum;
+                                                                                        const isEditTooLow = !Number.isNaN(parsedEditScore) && parsedEditScore < 0;
+                                                                                        const isEditScoreInvalid = editScoreValue === '' || Number.isNaN(parsedEditScore) || isEditTooHigh || isEditTooLow;
                                                                                         return (
                                                                                             <div key={soal.id_detail} className={`rounded-xl border px-4 py-3 text-xs ${isCorrect ? 'border-emerald-200 bg-emerald-50/50' : 'border-rose-200 bg-rose-50/50'}`}>
                                                                                                 <div className="flex items-center justify-between mb-3 border-b border-slate-200/50 pb-2">
@@ -1585,22 +1887,46 @@ export default function GuruJadwalCbtPage({ session, onLogout }) {
                                                                                             </div>
 
                                                                                             {isEsai && canManageDetail && (
-                                                                                                <div className="mt-4 pt-3 border-t border-slate-200/50 flex justify-end">
+                                                                                                <div className="mt-4 pt-3 border-t border-slate-200/50 flex flex-col items-end gap-1.5">
                                                                                                     {editingScoreId === soal.id_detail ? (
-                                                                                                        <div className="flex items-center gap-2">
-                                                                                                            <input 
-                                                                                                                type="number" 
-                                                                                                                min="0" 
-                                                                                                                max={soal.bobot_nilai} 
-                                                                                                                value={editScoreValue} 
-                                                                                                                onChange={(e) => setEditScoreValue(e.target.value)}
-                                                                                                                className="w-20 rounded-md border-slate-300 shadow-sm focus:border-primary focus:ring-primary sm:text-sm px-2 py-1"
-                                                                                                            />
-                                                                                                            <button onClick={handleCancelEditScore} className="text-xs px-3 py-1.5 text-slate-600 hover:bg-slate-200 rounded-lg transition-colors font-medium">Batal</button>
-                                                                                                            <button onClick={() => handleSaveScore(sesiDetailData.sesi.id_sesi, soal.id_detail, sw.id_siswa)} className="text-xs px-3 py-1.5 bg-primary text-white hover:bg-primary/90 font-semibold rounded-lg shadow-sm transition-colors">Simpan Penilaian</button>
-                                                                                                        </div>
+                                                                                                        <>
+                                                                                                            <div className="flex flex-wrap items-center justify-end gap-2">
+                                                                                                                <div className="flex items-center gap-1.5">
+                                                                                                                    <input
+                                                                                                                        type="number"
+                                                                                                                        min="0"
+                                                                                                                        max={soal.bobot_nilai}
+                                                                                                                        step="any"
+                                                                                                                        value={editScoreValue}
+                                                                                                                        onChange={(e) => setEditScoreValue(e.target.value)}
+                                                                                                                        className={`w-20 rounded-md border shadow-sm sm:text-sm px-2 py-1 ${
+                                                                                                                            isEditTooHigh || isEditTooLow
+                                                                                                                                ? 'border-rose-500 text-rose-700 focus:border-rose-500 focus:ring-rose-500'
+                                                                                                                                : 'border-slate-300 focus:border-primary focus:ring-primary'
+                                                                                                                        }`}
+                                                                                                                    />
+                                                                                                                    <span className="text-xs font-semibold text-slate-500">/ {soal.bobot_nilai}</span>
+                                                                                                                </div>
+                                                                                                                <button type="button" onClick={handleCancelEditScore} className="text-xs px-3 py-1.5 text-slate-600 hover:bg-slate-200 rounded-lg transition-colors font-medium">Batal</button>
+                                                                                                                <button
+                                                                                                                    type="button"
+                                                                                                                    disabled={isEditScoreInvalid}
+                                                                                                                    onClick={() => handleSaveScore(sesiDetailData.sesi.id_sesi, soal.id_detail, sw.id_siswa, soal.bobot_nilai, activeAttempt?.percobaan_ke)}
+                                                                                                                    className="text-xs px-3 py-1.5 bg-primary text-white hover:bg-primary/90 font-semibold rounded-lg shadow-sm transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
+                                                                                                                >
+                                                                                                                    Simpan Penilaian
+                                                                                                                </button>
+                                                                                                            </div>
+                                                                                                            {(isEditTooHigh || isEditTooLow) && (
+                                                                                                                <p className="text-[11px] font-medium text-rose-600">
+                                                                                                                    {isEditTooHigh
+                                                                                                                        ? `Skor tidak boleh melebihi bobot maksimal (${soal.bobot_nilai}).`
+                                                                                                                        : 'Skor tidak boleh kurang dari 0.'}
+                                                                                                                </p>
+                                                                                                            )}
+                                                                                                        </>
                                                                                                     ) : (
-                                                                                                        <button onClick={() => requestAction(() => handleEditScore(soal.id_detail, dj?.skor_diperoleh ?? 0))} className="text-xs px-4 py-2 bg-slate-800 text-white hover:bg-slate-700 font-semibold rounded-lg shadow-sm transition-colors flex items-center gap-1.5">
+                                                                                                        <button type="button" onClick={() => requestAction(() => handleEditScore(soal.id_detail, dj?.skor_diperoleh ?? 0))} className="text-xs px-4 py-2 bg-slate-800 text-white hover:bg-slate-700 font-semibold rounded-lg shadow-sm transition-colors flex items-center gap-1.5">
                                                                                                             <svg className="w-3.5 h-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor">
                                                                                                                 <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M15.232 5.232l3.536 3.536m-2.036-5.036a2.5 2.5 0 113.536 3.536L6.5 21.036H3v-3.572L16.732 3.732z" />
                                                                                                             </svg>
@@ -1615,8 +1941,14 @@ export default function GuruJadwalCbtPage({ session, onLogout }) {
                                                                             </div>
                                                                             
                                                                             {canManageDetail && (
-                                                                                <div className="mt-4 flex justify-end">
+                                                                                <div className="mt-4 flex flex-wrap items-center justify-end gap-3">
+                                                                                    {unvalidatedSiswaIds.includes(sw.id_siswa) && (
+                                                                                        <span className="inline-flex items-center gap-1.5 rounded-xl border border-amber-300 bg-amber-50 px-3 py-1.5 text-xs font-semibold text-amber-800">
+                                                                                            ⚠️ Skor telah diubah — klik Validasi Nilai untuk memperbarui Analisis AI
+                                                                                        </span>
+                                                                                    )}
                                                                                     <button 
+                                                                                        type="button"
                                                                                         onClick={() => requestAction(() => { setValidasiSiswaId(sw.id_siswa); setIsValidasiModalOpen(true); })}
                                                                                         className="px-4 py-2 bg-emerald-600 hover:bg-emerald-700 text-white text-sm font-bold rounded-xl shadow-sm transition-colors flex items-center gap-2"
                                                                                     >
@@ -1624,15 +1956,32 @@ export default function GuruJadwalCbtPage({ session, onLogout }) {
                                                                                     </button>
                                                                                 </div>
                                                                             )}
-                                                                            {sw.analisis_diagnostik && (
-                                                                                <div className="mt-4 rounded-xl border border-primary/20 bg-primary/5 p-4">
-                                                                                    <div className="flex items-center justify-between mb-2">
-                                                                                        <div className="flex items-center gap-2">
+                                                                            {sw.analisis_diagnostik && (() => {
+                                                                                const isUnvalidated = Boolean(sw.perlu_validasi) || unvalidatedSiswaIds.includes(sw.id_siswa);
+                                                                                const isProcessingAi = sw.analisis_diagnostik.narasi_kekuatan === 'Sedang diproses oleh AI...';
+                                                                                return (
+                                                                                <div className={`mt-4 rounded-xl border p-4 ${isUnvalidated ? 'border-amber-300 bg-amber-50/40' : 'border-primary/20 bg-primary/5'}`}>
+                                                                                    <div className="flex flex-wrap items-center justify-between gap-2 mb-2">
+                                                                                        <div className="flex flex-wrap items-center gap-2">
                                                                                             <span className="text-sm">🤖</span>
                                                                                             <span className="text-xs font-bold text-primary">Analisis Diagnostik AI</span>
+                                                                                            {isUnvalidated ? (
+                                                                                                <span className="inline-flex items-center gap-1 rounded-full border border-amber-300 bg-amber-100 px-2 py-0.5 text-[10px] font-bold text-amber-800">
+                                                                                                    ⚠️ Belum Diperbarui — Perlu Validasi Nilai
+                                                                                                </span>
+                                                                                            ) : isProcessingAi ? (
+                                                                                                <span className="inline-flex items-center gap-1 rounded-full border border-blue-200 bg-blue-100 px-2 py-0.5 text-[10px] font-bold text-blue-700">
+                                                                                                    ⏳ Sedang Diproses AI...
+                                                                                                </span>
+                                                                                            ) : (
+                                                                                                <span className="inline-flex items-center gap-1 rounded-full border border-emerald-200 bg-emerald-100 px-2 py-0.5 text-[10px] font-bold text-emerald-700">
+                                                                                                    ✓ Sesuai Nilai Terbaru
+                                                                                                </span>
+                                                                                            )}
                                                                                         </div>
                                                                                         <span className="text-[10px] text-slate-400 italic">
                                                                                             *Berdasarkan hasil terbaik (Percobaan ke-{highestAttemptNum || sw.riwayat_percobaan?.length || 1})
+                                                                                            {sw.analisis_diagnostik.tanggal_generate ? ` • Diperbarui ${formatDateTimeLabel(sw.analisis_diagnostik.tanggal_generate)}` : ''}
                                                                                         </span>
                                                                                     </div>
                                                                                     <div className="grid gap-3 sm:grid-cols-2">
@@ -1646,7 +1995,8 @@ export default function GuruJadwalCbtPage({ session, onLogout }) {
                                                                                         </div>
                                                                                     </div>
                                                                                 </div>
-                                                                            )}
+                                                                                );
+                                                                            })()}
                                                                         </td>
                                                                     </tr>
                                                                 );
@@ -1731,7 +2081,7 @@ export default function GuruJadwalCbtPage({ session, onLogout }) {
                                         )}
                                     </div>
                                     <div className="border-t border-border px-6 py-4 text-right">
-                                        <button onClick={() => setSesiDetailData(null)} className="rounded-xl bg-slate-900 px-5 py-2 text-sm font-semibold text-white transition hover:bg-primary/85">Tutup</button>
+                                        <button type="button" onClick={closeSesiDetail} className="rounded-xl bg-slate-900 px-5 py-2 text-sm font-semibold text-white transition hover:bg-primary/85">Tutup</button>
                                     </div>
                                 </>
                             ) : null}
@@ -1826,20 +2176,53 @@ export default function GuruJadwalCbtPage({ session, onLogout }) {
                                 </div>
 
                                 <div className="mt-4 grid gap-3 sm:grid-cols-2">
-                                    <div className="flex items-center justify-between gap-3 rounded-2xl border border-border bg-slate-50 px-4 py-3.5">
-                                        <div>
-                                            <p className="text-sm font-semibold text-slate-900">Boleh Dikerjakan Ulang</p>
-                                            <p className="text-xs text-slate-500">Siswa dapat mengerjakan ujian lebih dari satu kali.</p>
+                                    <div className="rounded-2xl border border-border bg-slate-50 px-4 py-3.5">
+                                        <div className="flex items-center justify-between gap-3">
+                                            <div>
+                                                <p className="text-sm font-semibold text-slate-900">Boleh Dikerjakan Ulang</p>
+                                                <p className="text-xs text-slate-500">Siswa dapat mengerjakan ujian lebih dari satu kali.</p>
+                                            </div>
+                                            <button
+                                                type="button"
+                                                role="switch"
+                                                aria-label="Boleh Dikerjakan Ulang"
+                                                aria-checked={sesiForm.boleh_ulang}
+                                                onClick={() => setSesiForm(c => ({
+                                                    ...c,
+                                                    boleh_ulang: !c.boleh_ulang,
+                                                    maks_percobaan: !c.boleh_ulang ? c.maks_percobaan : '',
+                                                }))}
+                                                className={`relative inline-flex h-7 w-12 shrink-0 cursor-pointer items-center rounded-full border-2 border-transparent transition-colors duration-200 ease-in-out focus:outline-none ${sesiForm.boleh_ulang ? 'bg-primary' : 'bg-slate-300'}`}
+                                            >
+                                                <span className={`pointer-events-none inline-block h-5 w-5 transform rounded-full bg-white shadow-lg ring-0 transition duration-200 ease-in-out ${sesiForm.boleh_ulang ? 'translate-x-5' : 'translate-x-0.5'}`} />
+                                            </button>
                                         </div>
-                                        <button
-                                            type="button"
-                                            role="switch"
-                                            aria-checked={sesiForm.boleh_ulang}
-                                            onClick={() => setSesiForm(c => ({...c, boleh_ulang: !c.boleh_ulang}))}
-                                            className={`relative inline-flex h-7 w-12 shrink-0 cursor-pointer items-center rounded-full border-2 border-transparent transition-colors duration-200 ease-in-out focus:outline-none ${sesiForm.boleh_ulang ? 'bg-primary' : 'bg-slate-300'}`}
-                                        >
-                                            <span className={`pointer-events-none inline-block h-5 w-5 transform rounded-full bg-white shadow-lg ring-0 transition duration-200 ease-in-out ${sesiForm.boleh_ulang ? 'translate-x-5' : 'translate-x-0.5'}`} />
-                                        </button>
+                                        {sesiForm.boleh_ulang && (
+                                            <div className="mt-3 pt-3 border-t border-slate-200/80 space-y-1.5">
+                                                <div className="flex items-center justify-between gap-2">
+                                                    <label htmlFor="input-maks-percobaan" className="text-xs font-semibold text-slate-700">
+                                                        Batas Maksimal Pengerjaan (Opsional)
+                                                    </label>
+                                                    <div className="flex items-center gap-1.5">
+                                                        <input
+                                                            id="input-maks-percobaan"
+                                                            type="number"
+                                                            min="2"
+                                                            max="100"
+                                                            step="1"
+                                                            placeholder="Tanpa batas"
+                                                            value={sesiForm.maks_percobaan}
+                                                            onChange={(e) => setSesiForm(c => ({ ...c, maks_percobaan: e.target.value }))}
+                                                            className="w-28 rounded-xl border border-slate-300 bg-white px-3 py-1.5 text-xs font-semibold text-slate-900 outline-none transition focus:border-primary focus:ring-2 focus:ring-primary/20"
+                                                        />
+                                                        <span className="text-xs font-medium text-slate-500">kali</span>
+                                                    </div>
+                                                </div>
+                                                <p className="text-[11px] text-slate-500">
+                                                    Kosongkan untuk tanpa batas. Isi minimal <strong>2</strong> (1x pengerjaan awal + 1x ulang).
+                                                </p>
+                                            </div>
+                                        )}
                                     </div>
 
                                     <div className="flex items-center justify-between gap-3 rounded-2xl border border-border bg-slate-50 px-4 py-3.5">
@@ -2398,12 +2781,28 @@ export default function GuruJadwalCbtPage({ session, onLogout }) {
 
             {isUnsavedModalOpen && (
                 <div className="fixed inset-0 z-[100] flex items-center justify-center bg-black/40 p-4 backdrop-blur-sm">
-                    <div className="w-full max-w-md rounded-3xl bg-white p-6 shadow-2xl">
-                        <h3 className="text-xl font-bold text-slate-900 mb-2">Perubahan Belum Disimpan</h3>
-                        <p className="text-sm text-slate-600 mb-6">Anda sedang mengubah skor tetapi belum menyimpannya. Apakah Anda ingin melanjutkan dan mengabaikan perubahan tersebut?</p>
+                    <div role="dialog" aria-modal="true" className="w-full max-w-md rounded-3xl bg-white p-6 shadow-2xl">
+                        <h3 className="text-xl font-bold text-slate-900 mb-2">
+                            {unsavedModalMode === 'both'
+                                ? 'Perubahan Belum Disimpan & Belum Divalidasi'
+                                : unsavedModalMode === 'unvalidated'
+                                    ? 'Nilai Belum Divalidasi'
+                                    : 'Perubahan Belum Disimpan'}
+                        </h3>
+                        <p className="text-sm text-slate-600 mb-6 leading-relaxed">
+                            {unsavedModalMode === 'both'
+                                ? 'Anda sedang mengubah nilai soal esai yang belum disimpan, serta terdapat perubahan nilai yang belum divalidasi (Analisis Diagnostik AI belum diperbarui). Apakah Anda ingin melanjutkan penilaian atau keluar dan mengabaikan perubahan?'
+                                : unsavedModalMode === 'unvalidated'
+                                    ? 'Nilai esai yang Anda ubah sudah tersimpan, tetapi Anda belum menekan tombol "Validasi Nilai" untuk memperbarui Analisis Diagnostik AI. Apakah Anda ingin kembali untuk memvalidasi nilai atau tetap keluar?'
+                                    : 'Anda sedang mengubah skor esai tetapi belum menyimpannya. Apakah Anda ingin melanjutkan penilaian atau membatalkan dan mengabaikan perubahan tersebut?'}
+                        </p>
                         <div className="flex gap-3 justify-end">
-                            <button onClick={cancelPendingAction} className="rounded-xl px-5 py-2 text-sm font-medium text-slate-600 hover:bg-slate-100 transition">Batal</button>
-                            <button onClick={confirmPendingAction} className="rounded-xl bg-rose-600 px-5 py-2 text-sm font-semibold text-white hover:bg-rose-700 transition">Abaikan Perubahan</button>
+                            <button type="button" onClick={cancelPendingAction} className="rounded-xl px-5 py-2 text-sm font-medium text-slate-700 bg-slate-100 hover:bg-slate-200 transition">
+                                {unsavedModalMode === 'unvalidated' ? 'Kembali untuk Validasi' : 'Lanjutkan Penilaian'}
+                            </button>
+                            <button type="button" onClick={confirmPendingAction} className="rounded-xl bg-rose-600 px-5 py-2 text-sm font-semibold text-white hover:bg-rose-700 transition">
+                                {unsavedModalMode === 'unvalidated' ? 'Tetap Keluar' : 'Abaikan Perubahan'}
+                            </button>
                         </div>
                     </div>
                 </div>
