@@ -1062,6 +1062,268 @@ class GuruWorkspaceTest extends TestCase
         $this->assertNull($updateRes->json('maks_percobaan'));
     }
 
+    public function test_benar_salah_and_menjodohkan_crud_bulk_import_and_partial_cbt_scoring(): void
+    {
+        \Illuminate\Support\Facades\Queue::fake();
+
+        $adminUser = $this->makeUser('admin', 'admin_jenis_baru', 'Admin Jenis Baru');
+        $guruUser = $this->makeUser('guru', 'guru_jenis_baru', 'Guru Jenis Baru');
+        $siswaUser = $this->makeUser('siswa', 'siswa_jenis_baru', 'Siswa Jenis Baru');
+
+        $kelas = Kelas::create([
+            'nama_kelas' => 'X IPA 1',
+            'tahun_ajaran' => '2026/2027',
+            'id_guru_wali' => $guruUser->guru->id_guru,
+        ]);
+        $mapel = MataPelajaran::create([
+            'nama_mapel' => 'Informatika',
+            'tingkat' => 'X',
+        ]);
+
+        KelasSiswa::create([
+            'id_siswa' => $siswaUser->siswa->id_siswa,
+            'id_kelas' => $kelas->id_kelas,
+            'tahun_ajaran' => '2026/2027',
+            'tanggal_masuk' => now()->toDateString(),
+            'is_aktif' => true,
+        ]);
+
+        PenugasanPembelajaran::create([
+            'id_kelas' => $kelas->id_kelas,
+            'id_mapel' => $mapel->id_mapel,
+            'id_guru' => $guruUser->guru->id_guru,
+            'tahun_ajaran' => '2026/2027',
+            'is_aktif' => true,
+        ]);
+
+        $adminToken = $this->loginToken('admin_jenis_baru');
+        $guruToken = $this->loginToken('guru_jenis_baru');
+        $siswaToken = $this->loginToken('siswa_jenis_baru');
+
+        // 1. Admin membuat soal Benar/Salah (model tunggal) & Mencocokkan via bulk import (Excel payload)
+        app('auth')->forgetGuards();
+        $bulkAdminRes = $this->withToken($adminToken)->postJson('/api/admin/bank-soal/bulk', [
+            'id_mapel' => $mapel->id_mapel,
+            'soal' => [
+                [
+                    'isi_soal' => 'RAM bersifat volatile (data hilang saat listrik mati).',
+                    'jenis_soal' => 'benar_salah',
+                    'kunci_jawaban' => 'Benar',
+                    'topik_materi' => 'Memori',
+                    'level_kognitif' => 'C1',
+                    'opsi_jawaban' => ['Benar', 'Salah'],
+                ],
+                [
+                    'isi_soal' => 'Pasangkan perangkat keras dengan fungsinya!',
+                    'jenis_soal' => 'menjodohkan',
+                    'opsi_jawaban' => [
+                        'kiri' => ['CPU', 'RAM', 'SSD', 'GPU'],
+                        'kanan' => ['Pemroses data', 'Memori sementara', 'Penyimpanan permanen', 'Pengolah grafis', 'Pengecoh Printer'],
+                    ],
+                    'kunci_jawaban' => json_encode([
+                        'CPU' => 'Pemroses data',
+                        'RAM' => 'Memori sementara',
+                        'SSD' => 'Penyimpanan permanen',
+                        'GPU' => 'Pengolah grafis',
+                    ]),
+                    'topik_materi' => 'Hardware',
+                    'level_kognitif' => 'C2',
+                ],
+            ],
+        ]);
+        $bulkAdminRes->assertCreated();
+        $createdAdminSoal = $bulkAdminRes->json('data');
+        $this->assertCount(2, $createdAdminSoal);
+        $this->assertEquals(['Benar', 'Salah'], $createdAdminSoal[0]['opsi_jawaban']);
+        $this->assertEquals('Benar', $createdAdminSoal[0]['kunci_jawaban']);
+
+        // 2. Guru membuat soal Benar/Salah & Mencocokkan manual + validasi error
+        app('auth')->forgetGuards();
+        $this->withToken($guruToken)->postJson('/api/guru/bank-soal', [
+            'id_mapel' => $mapel->id_mapel,
+            'isi_soal' => 'Pernyataan invalid',
+            'jenis_soal' => 'benar_salah',
+            'kunci_jawaban' => 'Mungkin',
+            'topik_materi' => 'Test',
+            'level_kognitif' => 'C1',
+        ])->assertStatus(422);
+
+        app('auth')->forgetGuards();
+        $guruBsRes = $this->withToken($guruToken)->postJson('/api/guru/bank-soal', [
+            'id_mapel' => $mapel->id_mapel,
+            'isi_soal' => 'HTML adalah bahasa pemrograman tingkat rendah.',
+            'jenis_soal' => 'benar_salah',
+            'kunci_jawaban' => 'Salah',
+            'topik_materi' => 'Web',
+            'level_kognitif' => 'C2',
+        ]);
+        $guruBsRes->assertCreated();
+        $guruBsRes->assertJsonPath('kunci_jawaban', 'Salah');
+        $guruBsRes->assertJsonPath('opsi_jawaban', ['Benar', 'Salah']);
+
+        app('auth')->forgetGuards();
+        $guruMatchRes = $this->withToken($guruToken)->postJson('/api/guru/bank-soal', [
+            'id_mapel' => $mapel->id_mapel,
+            'isi_soal' => 'Cocokkan komponen komputer berikut:',
+            'jenis_soal' => 'menjodohkan',
+            'opsi_jawaban' => json_encode([
+                'kiri' => ['CPU', 'RAM', 'SSD', 'GPU'],
+                'kanan' => ['Pemroses data', 'Memori sementara', 'Penyimpanan permanen', 'Pengolah grafis'],
+            ]),
+            'kunci_jawaban' => json_encode([
+                'CPU' => 'Pemroses data',
+                'RAM' => 'Memori sementara',
+                'SSD' => 'Penyimpanan permanen',
+                'GPU' => 'Pengolah grafis',
+            ]),
+            'topik_materi' => 'Hardware',
+            'level_kognitif' => 'C2',
+        ]);
+        $guruMatchRes->assertCreated();
+
+        $idSoalBs = $guruBsRes->json('id_soal');
+        $idSoalMatch = $guruMatchRes->json('id_soal');
+
+        // 3. Guru membuat Sesi CBT dengan soal Benar/Salah (bobot 20) & Mencocokkan (bobot 80)
+        app('auth')->forgetGuards();
+        $sesiRes = $this->withToken($guruToken)->postJson('/api/guru/sesi-asesmen', [
+            'id_kelas' => $kelas->id_kelas,
+            'id_mapel' => $mapel->id_mapel,
+            'tipe_soal' => 'Ujian Jenis Baru',
+            'jenis_asesmen' => 'ujian',
+            'waktu_mulai' => now()->subMinutes(10)->toIso8601String(),
+            'waktu_selesai' => now()->addHours(2)->toIso8601String(),
+            'durasi_menit' => 60,
+            'boleh_ulang' => true,
+            'maks_percobaan' => 2,
+            'soal' => [
+                ['id_soal' => $idSoalBs, 'bobot_nilai' => 20],
+                ['id_soal' => $idSoalMatch, 'bobot_nilai' => 80],
+            ],
+        ]);
+        $sesiRes->assertCreated();
+        $idSesi = $sesiRes->json('id_sesi');
+        $sesi = \App\Models\SesiAsesmen::findOrFail($idSesi);
+        $sesi->update(['token' => null]);
+
+        $detailBs = $sesi->detailSesiSoal()->where('id_soal', $idSoalBs)->firstOrFail();
+        $detailMatch = $sesi->detailSesiSoal()->where('id_soal', $idSoalMatch)->firstOrFail();
+
+        // 4. Siswa membuka CBT -> mendapatkan opsi Benar/Salah dan Mencocokkan {kiri, kanan}
+        app('auth')->forgetGuards();
+        $cbtDataRes = $this->withToken($siswaToken)->getJson("/api/siswa/cbt/{$idSesi}")->assertOk();
+        $soalPayload = collect($cbtDataRes->json('soal'))->keyBy('id_detail');
+        $this->assertEquals(['Benar', 'Salah'], $soalPayload[$detailBs->id_detail]['opsi_jawaban']);
+        $this->assertCount(4, $soalPayload[$detailMatch->id_detail]['opsi_jawaban']['kiri']);
+        $this->assertCount(4, $soalPayload[$detailMatch->id_detail]['opsi_jawaban']['kanan']);
+
+        // 5. Percobaan 1: Benar/Salah tepat (20/20) + Mencocokkan benar 3 dari 4 pasangan (skor parsial = 3/4 * 80 = 60) -> total = 80
+        app('auth')->forgetGuards();
+        $submit1 = $this->withToken($siswaToken)->postJson("/api/siswa/cbt/{$idSesi}/submit", [
+            'jawaban' => [
+                ['id_detail' => $detailBs->id_detail, 'teks_jawaban' => 'Salah'],
+                [
+                    'id_detail' => $detailMatch->id_detail,
+                    'teks_jawaban' => json_encode([
+                        'CPU' => 'Pemroses data',
+                        'RAM' => 'Memori sementara',
+                        'SSD' => 'Penyimpanan permanen',
+                        'GPU' => 'Memori sementara', // salah 1
+                    ]),
+                ],
+            ],
+        ])->assertOk();
+
+        $this->assertEquals(80.0, (float) $submit1->json('total_skor'));
+        $detailHasil1 = collect($submit1->json('detail_hasil'))->keyBy('id_detail');
+        $this->assertEquals(20.0, (float) $detailHasil1[$detailBs->id_detail]['skor_diperoleh']);
+        $this->assertTrue((bool) $detailHasil1[$detailBs->id_detail]['is_correct']);
+        $this->assertEquals(60.0, (float) $detailHasil1[$detailMatch->id_detail]['skor_diperoleh']);
+        $this->assertFalse((bool) $detailHasil1[$detailMatch->id_detail]['is_correct']);
+
+        // 6. Percobaan 2: semua 4 pasangan benar (80/80) + Benar/Salah tepat (20/20) -> total = 100
+        app('auth')->forgetGuards();
+        $submit2 = $this->withToken($siswaToken)->postJson("/api/siswa/cbt/{$idSesi}/submit", [
+            'jawaban' => [
+                ['id_detail' => $detailBs->id_detail, 'teks_jawaban' => 'Salah'],
+                [
+                    'id_detail' => $detailMatch->id_detail,
+                    'teks_jawaban' => json_encode([
+                        'CPU' => 'Pemroses data',
+                        'RAM' => 'Memori sementara',
+                        'SSD' => 'Penyimpanan permanen',
+                        'GPU' => 'Pengolah grafis',
+                    ]),
+                ],
+            ],
+        ])->assertOk();
+
+        $this->assertEquals(100.0, (float) $submit2->json('total_skor'));
+        $detailHasil2 = collect($submit2->json('detail_hasil'))->keyBy('id_detail');
+        $this->assertEquals(80.0, (float) $detailHasil2[$detailMatch->id_detail]['skor_diperoleh']);
+        $this->assertTrue((bool) $detailHasil2[$detailMatch->id_detail]['is_correct']);
+    }
+
+    public function test_acak_soal_produces_distinct_deterministic_orders_across_consecutive_students(): void
+    {
+        $guruUser = $this->makeUser('guru', 'guru_acak', 'Guru Acak');
+        $kelas = Kelas::create([
+            'nama_kelas' => 'XI IPA Acak',
+            'tahun_ajaran' => '2026/2027',
+            'id_guru_wali' => $guruUser->guru->id_guru,
+        ]);
+        $mapel = MataPelajaran::create([
+            'nama_mapel' => 'Informatika',
+            'tingkat' => 'XI',
+        ]);
+
+        $sesi = \App\Models\SesiAsesmen::create([
+            'id_kelas' => $kelas->id_kelas,
+            'id_mapel' => $mapel->id_mapel,
+            'tipe_soal' => 'Tes Acak Urutan',
+            'jenis_asesmen' => 'ujian',
+            'waktu_mulai' => now()->subMinutes(10),
+            'waktu_selesai' => now()->addHours(2),
+            'durasi_menit' => 60,
+            'acak_soal' => true,
+            'token' => 'ACAK01',
+        ]);
+
+        for ($i = 1; $i <= 4; $i++) {
+            $soal = \App\Models\BankSoal::create([
+                'id_mapel' => $mapel->id_mapel,
+                'created_by' => $guruUser->id_pengguna,
+                'isi_soal' => "Pertanyaan ke-{$i}",
+                'jenis_soal' => 'pilihan_ganda',
+                'opsi_jawaban' => ['A', 'B', 'C', 'D'],
+                'kunci_jawaban' => 'A',
+                'topik_materi' => 'Jaringan',
+                'level_kognitif' => 'C2',
+            ]);
+            \App\Models\DetailSesiSoal::create([
+                'id_sesi' => $sesi->id_sesi,
+                'id_soal' => $soal->id_soal,
+                'bobot_nilai' => 25,
+            ]);
+        }
+
+        $sesi->load('detailSesiSoal.bankSoal');
+
+        // 1. Deterministik untuk siswa & percobaan yang sama (reload halaman tidak mengubah urutan)
+        $orderSiswa1First = $sesi->resolveSoalForSiswa(1, 0)['details']->pluck('id_detail')->all();
+        $orderSiswa1Second = $sesi->resolveSoalForSiswa(1, 0)['details']->pluck('id_detail')->all();
+        $this->assertSame($orderSiswa1First, $orderSiswa1Second);
+
+        // 2. Variasi merata across 15 siswa berurutan (tidak terjebak 4 permutasi identik seperti CRC32)
+        $uniqueOrders = [];
+        for ($studentId = 1; $studentId <= 15; $studentId++) {
+            $order = implode(',', $sesi->resolveSoalForSiswa($studentId, 0)['details']->pluck('id_detail')->all());
+            $uniqueOrders[$order] = true;
+        }
+
+        $this->assertGreaterThanOrEqual(8, count($uniqueOrders));
+    }
+
     protected function loginToken(string $username): string
     {
         return $this->postJson('/api/auth/login', [

@@ -1,4 +1,92 @@
-import React from 'react';
+import React, { useId } from 'react';
+
+const CUSTOM_BADGE_PALETTES = [
+    {
+        medalFrom: '#FDE047',
+        medalTo: '#D97706',
+        rim: '#FEF08A',
+        ribbonFrom: '#F43F5E',
+        ribbonTo: '#9F1239',
+        star: '#FFFBEB',
+    },
+    {
+        medalFrom: '#C084FC',
+        medalTo: '#6D28D9',
+        rim: '#E9D5FF',
+        ribbonFrom: '#38BDF8',
+        ribbonTo: '#1D4ED8',
+        star: '#FAF5FF',
+    },
+    {
+        medalFrom: '#34D399',
+        medalTo: '#047857',
+        rim: '#A7F3D0',
+        ribbonFrom: '#FBBF24',
+        ribbonTo: '#B45309',
+        star: '#ECFDF5',
+    },
+    {
+        medalFrom: '#38BDF8',
+        medalTo: '#1D4ED8',
+        rim: '#BAE6FD',
+        ribbonFrom: '#A855F7',
+        ribbonTo: '#6B21A8',
+        star: '#F0F9FF',
+    },
+    {
+        medalFrom: '#FB7185',
+        medalTo: '#BE123C',
+        rim: '#FECDD3',
+        ribbonFrom: '#F59E0B',
+        ribbonTo: '#B45309',
+        star: '#FFF1F2',
+    },
+];
+
+function getCustomPalette(name) {
+    const str = String(name || 'Lencana').trim().toLowerCase();
+    let hash = 0;
+    for (let i = 0; i < str.length; i += 1) {
+        hash = (hash * 31 + str.charCodeAt(i)) >>> 0;
+    }
+    return CUSTOM_BADGE_PALETTES[hash % CUSTOM_BADGE_PALETTES.length];
+}
+
+function CustomMedalIcon({ name, ...props }) {
+    const uid = useId().replace(/:/g, '');
+    const palette = getCustomPalette(name);
+    const medalGradId = `custom-medal-${uid}`;
+    const ribbonGradId = `custom-ribbon-${uid}`;
+
+    return (
+        <svg viewBox="0 0 100 100" fill="none" xmlns="http://www.w3.org/2000/svg" {...props}>
+            <defs>
+                <linearGradient id={medalGradId} x1="0%" y1="0%" x2="100%" y2="100%">
+                    <stop offset="0%" stopColor={palette.medalFrom} />
+                    <stop offset="100%" stopColor={palette.medalTo} />
+                </linearGradient>
+                <linearGradient id={ribbonGradId} x1="0%" y1="0%" x2="0%" y2="100%">
+                    <stop offset="0%" stopColor={palette.ribbonFrom} />
+                    <stop offset="100%" stopColor={palette.ribbonTo} />
+                </linearGradient>
+            </defs>
+            {/* Ribbon */}
+            <path d="M27 10 L44 10 L50 38 L37 38 Z" fill={`url(#${ribbonGradId})`} />
+            <path d="M73 10 L56 10 L50 38 L63 38 Z" fill={`url(#${ribbonGradId})`} opacity="0.88" />
+            {/* Outer rim & medal body */}
+            <circle cx="50" cy="61" r="29" fill={`url(#${medalGradId})`} stroke={palette.rim} strokeWidth="3.5" />
+            <circle cx="50" cy="61" r="22" fill="#FFFFFF" opacity="0.16" />
+            {/* Center 5-point star */}
+            <path
+                d="M50 45 L54.2 54.4 L64.5 55.6 L56.8 62.6 L59 72.8 L50 67.6 L41 72.8 L43.2 62.6 L35.5 55.6 L45.8 54.4 Z"
+                fill={palette.star}
+            />
+            {/* Sparkles */}
+            <circle cx="22" cy="43" r="2.5" fill={palette.rim} opacity="0.9" />
+            <circle cx="80" cy="46" r="2" fill={palette.rim} opacity="0.85" />
+        </svg>
+    );
+}
 
 const icons = {
     'Bintang Sains': (props) => (
@@ -150,16 +238,10 @@ const icons = {
             <circle cx="50" cy="50" r="40" stroke="url(#grad-hands)" strokeWidth="4" strokeDasharray="10 10" fill="none" className="animate-[spin_10s_linear_infinite]" />
         </svg>
     ),
-    'Default': (props) => (
-        <svg viewBox="0 0 100 100" fill="none" xmlns="http://www.w3.org/2000/svg" {...props}>
-            <circle cx="50" cy="50" r="40" fill="#CBD5E1" />
-            <path d="M50 30 L50 50 M50 65 L50 70" stroke="#FFF" strokeWidth="8" strokeLinecap="round" />
-        </svg>
-    )
 };
 
 export default function BadgeIcon({ name, className = "w-12 h-12" }) {
-    const IconComponent = icons[name] || icons['Default'];
+    const PresetIconComponent = icons[name];
     
     return (
         <div className={`relative group inline-block ${className}`}>
@@ -168,7 +250,11 @@ export default function BadgeIcon({ name, className = "w-12 h-12" }) {
             
             {/* The actual SVG icon */}
             <div className="relative z-10 w-full h-full transform transition-transform duration-300 group-hover:scale-110 drop-shadow-xl">
-                <IconComponent className="w-full h-full drop-shadow-2xl" />
+                {PresetIconComponent ? (
+                    <PresetIconComponent className="w-full h-full drop-shadow-2xl" />
+                ) : (
+                    <CustomMedalIcon name={name} className="w-full h-full drop-shadow-2xl" />
+                )}
             </div>
         </div>
     );

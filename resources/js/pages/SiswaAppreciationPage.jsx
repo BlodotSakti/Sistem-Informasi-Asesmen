@@ -63,12 +63,12 @@ export default function SiswaAppreciationPage({ session, onLogout }) {
 
                         {/* Showcase latest badge */}
                         {summary?.highlight?.badge && (
-                            <div className="flex shrink-0 animate-fade-in-up items-center gap-6 rounded-3xl bg-white/5 p-6 backdrop-blur-sm border border-white/10 shadow-xl">
-                                <BadgeIcon name={summary.highlight.badge.jenis_badge} className="w-24 h-24" />
-                                <div>
+                            <div className="flex w-full md:w-auto max-w-full flex-col sm:flex-row shrink-0 animate-fade-in-up items-center gap-4 sm:gap-6 rounded-3xl bg-white/5 p-5 sm:p-6 text-center sm:text-left backdrop-blur-sm border border-white/10 shadow-xl">
+                                <BadgeIcon name={summary.highlight.badge.jenis_badge} className="w-20 h-20 sm:w-24 sm:h-24 shrink-0" />
+                                <div className="min-w-0">
                                     <p className="text-xs font-bold uppercase tracking-widest text-amber-400">Lencana Terbaru</p>
-                                    <h4 className="mt-1 text-xl font-bold text-white">{summary.highlight.badge.jenis_badge || 'Apresiasi'}</h4>
-                                    <p className="mt-1 text-sm text-slate-400">Dari: {summary.highlight.badge.guru?.nama_lengkap || '-'}</p>
+                                    <h4 className="mt-1 text-lg sm:text-xl font-bold text-white break-words">{summary.highlight.badge.jenis_badge || 'Apresiasi'}</h4>
+                                    <p className="mt-1 text-sm text-slate-300 break-words">Dari: {summary.highlight.badge.guru?.nama_lengkap || '-'}</p>
                                 </div>
                             </div>
                         )}
@@ -139,7 +139,7 @@ export default function SiswaAppreciationPage({ session, onLogout }) {
                                 {allBadges.map((badge, idx) => (
                                     <div key={idx} className="group relative flex flex-col items-center justify-center rounded-3xl border-2 border-slate-100 bg-slate-50 p-6 transition-all hover:border-primary/10 hover:bg-primary/5 hover:shadow-lg">
                                         <BadgeIcon name={badge.jenis_badge} className="w-16 h-16 mb-4" />
-                                        <h4 className="text-center text-sm font-bold text-slate-900">{badge.jenis_badge}</h4>
+                                        <h4 className="w-full text-center text-sm font-bold text-slate-900 break-words leading-snug">{badge.jenis_badge}</h4>
                                         <p className="mt-1 text-center text-xs text-slate-500">{formatDateLabel(badge.tanggal)}</p>
                                         
                                         {/* Tooltip */}

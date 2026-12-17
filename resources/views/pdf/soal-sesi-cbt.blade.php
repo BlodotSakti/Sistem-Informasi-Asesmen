@@ -113,6 +113,8 @@
     $labelJenis = [
         'pilihan_ganda' => 'Pilihan Ganda',
         'pilihan_ganda_kompleks' => 'Pilihan Ganda Kompleks',
+        'benar_salah' => 'Benar / Salah',
+        'menjodohkan' => 'Mencocokkan',
         'esai' => 'Esai',
     ];
     $jenisAsesmen = ucwords(str_replace('_', ' ', (string) $sesi->jenis_asesmen));
@@ -193,6 +195,8 @@
             <ol>
                 <li>Pilihan Ganda: pilih <strong>satu</strong> jawaban yang paling tepat.</li>
                 <li>Pilihan Ganda Kompleks: pilih <strong>semua</strong> jawaban yang benar (jawaban dinilai benar jika sesuai seluruhnya).</li>
+                <li>Benar / Salah: tentukan apakah pernyataan bernilai <strong>Benar</strong> atau <strong>Salah</strong>.</li>
+                <li>Mencocokkan: pasangkan setiap pernyataan di kolom kiri dengan jawaban yang sesuai di kolom kanan.</li>
                 <li>Esai: jawablah pada tempat yang telah disediakan.</li>
             </ol>
         </div>
@@ -210,13 +214,17 @@
                         <div class="isi">{{ $soal['isi_soal'] }}</div>
                         @if ($soal['jenis_soal'] === 'pilihan_ganda_kompleks')
                             <div class="ket-jenis">(Pilih lebih dari satu jawaban yang benar)</div>
+                        @elseif ($soal['jenis_soal'] === 'benar_salah')
+                            <div class="ket-jenis">(Pilih Benar atau Salah)</div>
+                        @elseif ($soal['jenis_soal'] === 'menjodohkan')
+                            <div class="ket-jenis">(Pasangkan pernyataan sisi kiri dengan pilihan sisi kanan yang tepat)</div>
                         @endif
 
                         @if ($soal['gambar'])
                             <div class="gambar"><img src="{{ $soal['gambar'] }}" alt="Gambar soal {{ $idx + 1 }}"></div>
                         @endif
 
-                        @if (in_array($soal['jenis_soal'], ['pilihan_ganda', 'pilihan_ganda_kompleks']) && count($soal['opsi_jawaban']) > 0)
+                        @if (in_array($soal['jenis_soal'], ['pilihan_ganda', 'pilihan_ganda_kompleks', 'benar_salah']) && count($soal['opsi_jawaban']) > 0)
                             <table class="opsi">
                                 @foreach ($soal['opsi_jawaban'] as $oIdx => $opsi)
                                     @php $benar = $withKunci && in_array(trim((string) $opsi), $kunciArr, true); @endphp
@@ -225,6 +233,28 @@
                                         <td>{{ $opsi }}</td>
                                     </tr>
                                 @endforeach
+                            </table>
+                        @elseif ($soal['jenis_soal'] === 'menjodohkan' && is_array($soal['opsi_jawaban']))
+                            @php
+                                $kiriList = array_values((array) ($soal['opsi_jawaban']['kiri'] ?? []));
+                                $kananList = array_values((array) ($soal['opsi_jawaban']['kanan'] ?? []));
+                                $maxRows = max(count($kiriList), count($kananList));
+                            @endphp
+                            <table class="tbl-ringkas" style="margin-top: 6px;">
+                                <thead>
+                                    <tr>
+                                        <th style="width: 48%;">Pernyataan (Kiri)</th>
+                                        <th style="width: 52%;">Pilihan Pasangan (Kanan)</th>
+                                    </tr>
+                                </thead>
+                                <tbody>
+                                    @for ($r = 0; $r < $maxRows; $r++)
+                                        <tr>
+                                            <td>@if (isset($kiriList[$r])) <strong>{{ $r + 1 }}.</strong> {{ $kiriList[$r] }} @endif</td>
+                                            <td>@if (isset($kananList[$r])) <strong>{{ $huruf[$r] ?? ($r + 1) }}.</strong> {{ $kananList[$r] }} @endif</td>
+                                        </tr>
+                                    @endfor
+                                </tbody>
                             </table>
                         @elseif ($soal['jenis_soal'] === 'esai' && ! $withKunci)
                             <div style="margin-top: 4px;">
@@ -236,7 +266,7 @@
 
                         @if ($withKunci)
                             <div class="kunci-box">
-                                @if (in_array($soal['jenis_soal'], ['pilihan_ganda', 'pilihan_ganda_kompleks']))
+                                @if (in_array($soal['jenis_soal'], ['pilihan_ganda', 'pilihan_ganda_kompleks', 'benar_salah']))
                                     @php
                                         $labels = [];
                                         foreach ($soal['opsi_jawaban'] as $oIdx => $opsi) {
@@ -250,6 +280,20 @@
                                         <tr>
                                             <td class="kunci-lbl" style="width: 55px;">Kunci:</td>
                                             <td class="kunci-val"><span class="kunci-teks-pg">{{ implode(';  ', $labels) }}</span></td>
+                                        </tr>
+                                    </table>
+                                @elseif ($soal['jenis_soal'] === 'menjodohkan')
+                                    @php
+                                        $kunciMap = is_array($soal['kunci_jawaban']) ? $soal['kunci_jawaban'] : [];
+                                    @endphp
+                                    <table class="tbl-kunci">
+                                        <tr>
+                                            <td class="kunci-lbl">Kunci Pasangan:</td>
+                                            <td class="kunci-val">
+                                                @foreach ($kunciMap as $kLeft => $kRight)
+                                                    <div><strong>{{ $kLeft }}</strong> &rarr; <span class="kunci-teks-pg">{{ $kRight }}</span></div>
+                                                @endforeach
+                                            </td>
                                         </tr>
                                     </table>
                                 @else
@@ -324,10 +368,22 @@
                                     }
                                 }
                                 $ringkas = empty($labels) ? implode(', ', $kunciArr) : implode(', ', $labels);
+                            } elseif ($soal['jenis_soal'] === 'menjodohkan' && is_array($soal['kunci_jawaban'])) {
+                                $pairsStr = [];
+                                foreach ($soal['kunci_jawaban'] as $kl => $kr) {
+                                    $pairsStr[] = "{$kl} -> {$kr}";
+                                }
+                                $ringkas = implode("\n", $pairsStr) ?: '-';
                             } else {
                                 $ringkas = trim((string) ($kunciArr[0] ?? '-'));
                             }
-                            $jenisPendek = $soal['jenis_soal'] === 'esai' ? 'Esai' : ($soal['jenis_soal'] === 'pilihan_ganda_kompleks' ? 'PG Kompleks' : 'PG');
+                            $jenisPendek = match ($soal['jenis_soal']) {
+                                'esai' => 'Esai',
+                                'pilihan_ganda_kompleks' => 'PG Kompleks',
+                                'benar_salah' => 'Benar/Salah',
+                                'menjodohkan' => 'Mencocokkan',
+                                default => 'PG',
+                            };
                         @endphp
                         <tr>
                             <td class="c">{{ $idx + 1 }}</td>

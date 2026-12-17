@@ -609,26 +609,6 @@ class SiswaController extends Controller
                 ->where('id_sesi', $id_sesi)
                 ->exists();
 
-        if ($sesi->hasReachedAttemptLimit($attemptCount, $hasSubmittedAttempt)) {
-            $limitMessage = !$sesi->boleh_ulang
-                ? 'Anda sudah mengerjakan ujian ini dan tidak diperbolehkan mengulang.'
-                : "Batas maksimal pengerjaan ulang ({$sesi->maks_percobaan}x) telah tercapai.";
-
-            return response()->json([
-                'message' => $limitMessage,
-                'sudah_dikerjakan' => true,
-                'batas_percobaan_tercapai' => (bool) ($sesi->boleh_ulang && $sesi->maks_percobaan !== null),
-            ], 403);
-        }
-
-        $hasSubmittedAttempt = $attemptCount > 0
-            || AnalisisDiagnostik::where('id_siswa', $siswa->id_siswa)
-                ->where('id_sesi', $id_sesi)
-                ->exists();
-
-        $resolved = $sesi->resolveSoalForSiswa($siswa->id_siswa, $attemptCount);
-        $studentDetails = $resolved['details'];
-
         // Check if student already completed and retakes not allowed or attempt limit reached
         if ($sesi->hasReachedAttemptLimit($attemptCount, $hasSubmittedAttempt)) {
             $limitMessage = !$sesi->boleh_ulang
@@ -644,8 +624,37 @@ class SiswaController extends Controller
             ], 403);
         }
 
-        $soal = $studentDetails->map(function ($detail) {
+        $resolved = $sesi->resolveSoalForSiswa($siswa->id_siswa, $attemptCount);
+        $studentDetails = $resolved['details'];
+
+        $soal = $studentDetails->map(function ($detail) use ($id_sesi, $siswa, $attemptCount) {
             $bankSoal = $detail->bankSoal;
+            $opsiJawaban = $bankSoal->opsi_jawaban;
+
+            if ($bankSoal->jenis_soal === 'benar_salah') {
+                $opsiJawaban = ['Benar', 'Salah'];
+            } elseif ($bankSoal->jenis_soal === 'menjodohkan' && is_array($opsiJawaban)) {
+                $kiri = array_values((array) ($opsiJawaban['kiri'] ?? []));
+                $kanan = array_values((array) ($opsiJawaban['kanan'] ?? []));
+
+                // Acak urutan pilihan kanan secara deterministik per siswa & percobaan dengan SHA-256
+                // agar tidak 1-1 dengan urutan kiri dan tidak mengotori state global mt_srand().
+                if (count($kanan) > 1) {
+                    $kanan = collect($kanan)
+                        ->values()
+                        ->sortBy(function ($item, $idx) use ($id_sesi, $siswa, $attemptCount, $detail) {
+                            return hash('sha256', "menjodohkan:{$id_sesi}:{$siswa->id_siswa}:{$attemptCount}:{$detail->id_detail}:{$idx}:{$item}");
+                        }, SORT_STRING)
+                        ->values()
+                        ->all();
+                }
+
+                $opsiJawaban = [
+                    'kiri' => $kiri,
+                    'kanan' => $kanan,
+                ];
+            }
+
             return [
                 'id_detail' => $detail->id_detail,
                 'jenis_soal' => $bankSoal->jenis_soal,
@@ -655,7 +664,7 @@ class SiswaController extends Controller
                 'audio_soal' => $bankSoal->audio_soal,
                 'audio_soal_url' => $bankSoal->audio_soal_url,
                 'batas_putar_audio' => $bankSoal->batas_putar_audio,
-                'opsi_jawaban' => $bankSoal->opsi_jawaban,
+                'opsi_jawaban' => $opsiJawaban,
                 'bobot_nilai' => $detail->bobot_nilai,
             ];
         })->values();
@@ -982,6 +991,14 @@ class SiswaController extends Controller
                         $eval = $this->evaluatePgKompleks($bankSoal->kunci_jawaban, $teksJawaban, (float) $detail->bobot_nilai);
                         $isCorrect = $eval['is_correct'];
                         $skorDiperoleh = $eval['skor_diperoleh'];
+                    } elseif ($bankSoal->jenis_soal === 'benar_salah') {
+                        $eval = \App\Models\BankSoal::evaluateBenarSalah($bankSoal->kunci_jawaban, $teksJawaban, (float) $detail->bobot_nilai);
+                        $isCorrect = $eval['is_correct'];
+                        $skorDiperoleh = $eval['skor_diperoleh'];
+                    } elseif ($bankSoal->jenis_soal === 'menjodohkan') {
+                        $eval = \App\Models\BankSoal::evaluateMenjodohkan($bankSoal->kunci_jawaban, $teksJawaban, (float) $detail->bobot_nilai);
+                        $isCorrect = $eval['is_correct'];
+                        $skorDiperoleh = $eval['skor_diperoleh'];
                     } elseif ($bankSoal->jenis_soal === 'esai') {
                         if (isset($essayGrades[$detail->id_detail])) {
                             $skorDiperoleh = $essayGrades[$detail->id_detail]['score'];
@@ -1173,6 +1190,14 @@ class SiswaController extends Controller
                     $skorDiperoleh = $isCorrect ? $detail->bobot_nilai : 0;
                 } elseif ($bankSoal->jenis_soal === 'pilihan_ganda_kompleks') {
                     $eval = $this->evaluatePgKompleks($bankSoal->kunci_jawaban, $teksJawaban, (float) $detail->bobot_nilai);
+                    $isCorrect = $eval['is_correct'];
+                    $skorDiperoleh = $eval['skor_diperoleh'];
+                } elseif ($bankSoal->jenis_soal === 'benar_salah') {
+                    $eval = \App\Models\BankSoal::evaluateBenarSalah($bankSoal->kunci_jawaban, $teksJawaban, (float) $detail->bobot_nilai);
+                    $isCorrect = $eval['is_correct'];
+                    $skorDiperoleh = $eval['skor_diperoleh'];
+                } elseif ($bankSoal->jenis_soal === 'menjodohkan') {
+                    $eval = \App\Models\BankSoal::evaluateMenjodohkan($bankSoal->kunci_jawaban, $teksJawaban, (float) $detail->bobot_nilai);
                     $isCorrect = $eval['is_correct'];
                     $skorDiperoleh = $eval['skor_diperoleh'];
                 }

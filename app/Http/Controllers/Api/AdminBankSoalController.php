@@ -25,13 +25,12 @@ class AdminBankSoalController extends Controller
         $validator = validator($request->all(), [
             'id_mapel' => ['required', 'integer', 'exists:mata_pelajaran,id_mapel'],
             'isi_soal' => ['required', 'string'],
-            'jenis_soal' => ['required', 'in:pilihan_ganda,esai,pilihan_ganda_kompleks'],
+            'jenis_soal' => ['required', 'in:pilihan_ganda,esai,pilihan_ganda_kompleks,benar_salah,menjodohkan'],
             'kunci_jawaban' => ['required'],
             'topik_materi' => ['required', 'string', 'max:255'],
             'paket_soal' => ['nullable', 'string', 'max:100'],
             'level_kognitif' => ['required', 'in:C1,C2,C3,C4,C5,C6'],
-            'opsi_jawaban' => ['nullable', 'array'],
-            'opsi_jawaban.*' => ['nullable', 'string', 'max:255'],
+            'opsi_jawaban' => ['nullable'],
             'gambar_soal' => ['nullable', 'image', 'mimes:jpeg,png,jpg,webp', 'max:2048'],
             'audio_soal' => ['nullable', 'file', 'mimes:mp3,wav,m4a,ogg,aac,webm,mp4,mpeg', 'max:10240'],
             'batas_putar_audio' => ['nullable', 'integer', 'min:0', 'max:20'],
@@ -54,9 +53,9 @@ class AdminBankSoalController extends Controller
 
         $validator->after(function ($validator) use ($request): void {
             $jenisSoal = $request->input('jenis_soal');
-            $opsi = collect($request->input('opsi_jawaban', []))->map(fn ($item) => trim((string) $item))->filter()->values();
 
             if ($jenisSoal === 'pilihan_ganda') {
+                $opsi = collect((array) $request->input('opsi_jawaban', []))->map(fn ($item) => trim((string) $item))->filter()->values();
                 if ($opsi->count() < 2) {
                     $validator->errors()->add('opsi_jawaban', 'Minimal dua opsi jawaban diperlukan.');
                 }
@@ -64,6 +63,7 @@ class AdminBankSoalController extends Controller
                     $validator->errors()->add('kunci_jawaban', 'Kunci jawaban harus sesuai salah satu opsi.');
                 }
             } elseif ($jenisSoal === 'pilihan_ganda_kompleks') {
+                $opsi = collect((array) $request->input('opsi_jawaban', []))->map(fn ($item) => trim((string) $item))->filter()->values();
                 if ($opsi->count() < 2) {
                     $validator->errors()->add('opsi_jawaban', 'Minimal dua opsi jawaban diperlukan.');
                 }
@@ -79,6 +79,15 @@ class AdminBankSoalController extends Controller
                         }
                     }
                 }
+            } elseif ($jenisSoal === 'benar_salah') {
+                if (BankSoal::normalizeBenarSalahValue($request->input('kunci_jawaban')) === null) {
+                    $validator->errors()->add('kunci_jawaban', 'Kunci jawaban soal Benar/Salah harus bernilai Benar atau Salah.');
+                }
+            } elseif ($jenisSoal === 'menjodohkan') {
+                $parsed = BankSoal::normalizeMenjodohkanPayload($request->input('opsi_jawaban'), $request->input('kunci_jawaban'));
+                foreach ($parsed['errors'] as $err) {
+                    $validator->errors()->add('opsi_jawaban', $err);
+                }
             }
         });
 
@@ -93,8 +102,6 @@ class AdminBankSoalController extends Controller
         }
         $data['batas_putar_audio'] = !empty($data['batas_putar_audio']) && (int) $data['batas_putar_audio'] > 0 ? (int) $data['batas_putar_audio'] : null;
 
-        $cleanOptions = collect($data['opsi_jawaban'] ?? [])->map(fn ($item) => trim((string) $item))->filter()->values()->all();
-
         if ($data['jenis_soal'] === 'esai') {
             $cleanOptions = [];
             $data['kunci_jawaban'] = trim((string) $data['kunci_jawaban']);
@@ -106,8 +113,17 @@ class AdminBankSoalController extends Controller
             $data['tgate'] = $data['tgate'] ?? 0.00;
             $data['required_keywords_count'] = !empty($data['required_keywords_count']) ? (int) $data['required_keywords_count'] : null;
         } elseif ($data['jenis_soal'] === 'pilihan_ganda_kompleks') {
+            $cleanOptions = collect((array) ($data['opsi_jawaban'] ?? []))->map(fn ($item) => trim((string) $item))->filter()->values()->all();
             $data['kunci_jawaban'] = json_encode(array_values(array_filter(array_map('trim', (array) $data['kunci_jawaban']))));
+        } elseif ($data['jenis_soal'] === 'benar_salah') {
+            $cleanOptions = ['Benar', 'Salah'];
+            $data['kunci_jawaban'] = BankSoal::normalizeBenarSalahValue($data['kunci_jawaban']);
+        } elseif ($data['jenis_soal'] === 'menjodohkan') {
+            $parsed = BankSoal::normalizeMenjodohkanPayload($data['opsi_jawaban'] ?? [], $data['kunci_jawaban'] ?? []);
+            $cleanOptions = $parsed['opsi'];
+            $data['kunci_jawaban'] = json_encode($parsed['kunci'], JSON_UNESCAPED_UNICODE);
         } else {
+            $cleanOptions = collect((array) ($data['opsi_jawaban'] ?? []))->map(fn ($item) => trim((string) $item))->filter()->values()->all();
             $data['kunci_jawaban'] = trim((string) $data['kunci_jawaban']);
         }
 
@@ -134,13 +150,12 @@ class AdminBankSoalController extends Controller
         $validator = validator($request->all(), [
             'id_mapel' => ['required', 'integer', 'exists:mata_pelajaran,id_mapel'],
             'isi_soal' => ['required', 'string'],
-            'jenis_soal' => ['required', 'in:pilihan_ganda,esai,pilihan_ganda_kompleks'],
+            'jenis_soal' => ['required', 'in:pilihan_ganda,esai,pilihan_ganda_kompleks,benar_salah,menjodohkan'],
             'kunci_jawaban' => ['required'],
             'topik_materi' => ['required', 'string', 'max:255'],
             'paket_soal' => ['nullable', 'string', 'max:100'],
             'level_kognitif' => ['required', 'in:C1,C2,C3,C4,C5,C6'],
-            'opsi_jawaban' => ['nullable', 'array'],
-            'opsi_jawaban.*' => ['nullable', 'string', 'max:255'],
+            'opsi_jawaban' => ['nullable'],
             'gambar_soal' => ['nullable', 'image', 'mimes:jpeg,png,jpg,webp', 'max:2048'],
             'audio_soal' => ['nullable', 'file', 'mimes:mp3,wav,m4a,ogg,aac,webm,mp4,mpeg', 'max:10240'],
             'batas_putar_audio' => ['nullable', 'integer', 'min:0', 'max:20'],
@@ -163,9 +178,9 @@ class AdminBankSoalController extends Controller
 
         $validator->after(function ($validator) use ($request): void {
             $jenisSoal = $request->input('jenis_soal');
-            $opsi = collect($request->input('opsi_jawaban', []))->map(fn ($item) => trim((string) $item))->filter()->values();
 
             if ($jenisSoal === 'pilihan_ganda') {
+                $opsi = collect((array) $request->input('opsi_jawaban', []))->map(fn ($item) => trim((string) $item))->filter()->values();
                 if ($opsi->count() < 2) {
                     $validator->errors()->add('opsi_jawaban', 'Minimal dua opsi jawaban diperlukan.');
                 }
@@ -173,6 +188,7 @@ class AdminBankSoalController extends Controller
                     $validator->errors()->add('kunci_jawaban', 'Kunci jawaban harus sesuai salah satu opsi.');
                 }
             } elseif ($jenisSoal === 'pilihan_ganda_kompleks') {
+                $opsi = collect((array) $request->input('opsi_jawaban', []))->map(fn ($item) => trim((string) $item))->filter()->values();
                 if ($opsi->count() < 2) {
                     $validator->errors()->add('opsi_jawaban', 'Minimal dua opsi jawaban diperlukan.');
                 }
@@ -186,6 +202,15 @@ class AdminBankSoalController extends Controller
                             break;
                         }
                     }
+                }
+            } elseif ($jenisSoal === 'benar_salah') {
+                if (BankSoal::normalizeBenarSalahValue($request->input('kunci_jawaban')) === null) {
+                    $validator->errors()->add('kunci_jawaban', 'Kunci jawaban soal Benar/Salah harus bernilai Benar atau Salah.');
+                }
+            } elseif ($jenisSoal === 'menjodohkan') {
+                $parsed = BankSoal::normalizeMenjodohkanPayload($request->input('opsi_jawaban'), $request->input('kunci_jawaban'));
+                foreach ($parsed['errors'] as $err) {
+                    $validator->errors()->add('opsi_jawaban', $err);
                 }
             }
         });
@@ -225,8 +250,6 @@ class AdminBankSoalController extends Controller
             $data['batas_putar_audio'] = !empty($data['batas_putar_audio']) && (int) $data['batas_putar_audio'] > 0 ? (int) $data['batas_putar_audio'] : null;
         }
 
-        $cleanOptions = collect($data['opsi_jawaban'] ?? [])->map(fn ($item) => trim((string) $item))->filter()->values()->all();
-
         if ($data['jenis_soal'] === 'esai') {
             $cleanOptions = [];
             $data['kunci_jawaban'] = trim((string) $data['kunci_jawaban']);
@@ -238,8 +261,17 @@ class AdminBankSoalController extends Controller
             $data['tgate'] = $data['tgate'] ?? 0.00;
             $data['required_keywords_count'] = !empty($data['required_keywords_count']) ? (int) $data['required_keywords_count'] : null;
         } elseif ($data['jenis_soal'] === 'pilihan_ganda_kompleks') {
+            $cleanOptions = collect((array) ($data['opsi_jawaban'] ?? []))->map(fn ($item) => trim((string) $item))->filter()->values()->all();
             $data['kunci_jawaban'] = json_encode(array_values(array_filter(array_map('trim', (array) $data['kunci_jawaban']))));
+        } elseif ($data['jenis_soal'] === 'benar_salah') {
+            $cleanOptions = ['Benar', 'Salah'];
+            $data['kunci_jawaban'] = BankSoal::normalizeBenarSalahValue($data['kunci_jawaban']);
+        } elseif ($data['jenis_soal'] === 'menjodohkan') {
+            $parsed = BankSoal::normalizeMenjodohkanPayload($data['opsi_jawaban'] ?? [], $data['kunci_jawaban'] ?? []);
+            $cleanOptions = $parsed['opsi'];
+            $data['kunci_jawaban'] = json_encode($parsed['kunci'], JSON_UNESCAPED_UNICODE);
         } else {
+            $cleanOptions = collect((array) ($data['opsi_jawaban'] ?? []))->map(fn ($item) => trim((string) $item))->filter()->values()->all();
             $data['kunci_jawaban'] = trim((string) $data['kunci_jawaban']);
         }
 
@@ -280,12 +312,12 @@ class AdminBankSoalController extends Controller
             'id_mapel' => ['required', 'integer', 'exists:mata_pelajaran,id_mapel'],
             'soal' => ['required', 'array'],
             'soal.*.isi_soal' => ['required', 'string'],
-            'soal.*.jenis_soal' => ['required', 'in:pilihan_ganda,esai,pilihan_ganda_kompleks'],
+            'soal.*.jenis_soal' => ['required', 'in:pilihan_ganda,esai,pilihan_ganda_kompleks,benar_salah,menjodohkan'],
             'soal.*.kunci_jawaban' => ['required'],
             'soal.*.topik_materi' => ['required', 'string', 'max:255'],
             'soal.*.paket_soal' => ['nullable', 'string', 'max:100'],
             'soal.*.level_kognitif' => ['required', 'in:C1,C2,C3,C4,C5,C6'],
-            'soal.*.opsi_jawaban' => ['nullable', 'array'],
+            'soal.*.opsi_jawaban' => ['nullable'],
             'soal.*.keywords' => ['nullable', 'array'],
             'soal.*.rule_weight' => ['nullable', 'numeric'],
             'soal.*.lsa_weight' => ['nullable', 'numeric'],
@@ -323,8 +355,26 @@ class AdminBankSoalController extends Controller
 
             if ($soal['jenis_soal'] === 'esai') {
                 $soal['opsi_jawaban'] = [];
+            } elseif ($soal['jenis_soal'] === 'benar_salah') {
+                $normalizedBs = BankSoal::normalizeBenarSalahValue($soal['kunci_jawaban']);
+                if ($normalizedBs === null) {
+                    $errors[] = "Baris " . ($index + 2) . ": Kunci soal Benar/Salah harus 'Benar' atau 'Salah'.";
+                } else {
+                    $soal['opsi_jawaban'] = ['Benar', 'Salah'];
+                    $soal['kunci_jawaban'] = $normalizedBs;
+                }
+            } elseif ($soal['jenis_soal'] === 'menjodohkan') {
+                $parsed = BankSoal::normalizeMenjodohkanPayload($soal['opsi_jawaban'] ?? [], $soal['kunci_jawaban'] ?? []);
+                if (!empty($parsed['errors'])) {
+                    foreach ($parsed['errors'] as $err) {
+                        $errors[] = "Baris " . ($index + 2) . ": " . $err;
+                    }
+                } else {
+                    $soal['opsi_jawaban'] = $parsed['opsi'];
+                    $soal['kunci_jawaban'] = json_encode($parsed['kunci'], JSON_UNESCAPED_UNICODE);
+                }
             } else {
-                $opsiJawaban = collect($soal['opsi_jawaban'] ?? [])->map(fn($val) => trim((string) $val));
+                $opsiJawaban = collect((array) ($soal['opsi_jawaban'] ?? []))->map(fn($val) => trim((string) $val));
 
                 if ($soal['jenis_soal'] === 'pilihan_ganda_kompleks') {
                     $kunciArr = is_string($soal['kunci_jawaban'])

@@ -1,7 +1,13 @@
-import React, { useState, useRef, useEffect } from 'react';
+import React, { useState, useRef, useEffect, useMemo } from 'react';
 import ImageLightboxModal from './ImageLightboxModal';
+import { BenarSalahEditor, MenjodohkanEditor } from './SoalJenisEditor';
+import FormSelect from './FormSelect';
+import {
+    JENIS_SOAL_OPTIONS,
+    BLOOM_LEVEL_OPTIONS,
+    AUDIO_PLAY_LIMIT_OPTIONS,
+} from '../../lib/soalHelpers';
 
-const BLOOM_OPTIONS = ['C1', 'C2', 'C3', 'C4', 'C5', 'C6'];
 const MAX_IMAGE_SIZE = 2 * 1024 * 1024; // 2 MB
 const MAX_AUDIO_SIZE = 10 * 1024 * 1024; // 10 MB
 
@@ -18,6 +24,16 @@ export default function BankSoalForm({
     const imageInputRef = useRef(null);
     const audioInputRef = useRef(null);
     const [zoomedImageUrl, setZoomedImageUrl] = useState(null);
+
+    const mapelSelectOptions = useMemo(
+        () =>
+            (mapelOptions || []).map((item) => ({
+                value: String(item.id_mapel),
+                label: item.nama_lengkap || (item.tingkat ? `${item.nama_mapel} (Kelas ${item.tingkat})` : item.nama_mapel),
+                icon: '📚',
+            })),
+        [mapelOptions]
+    );
 
     const handleImageFileChange = (e) => {
         const file = e.target.files?.[0];
@@ -114,7 +130,7 @@ export default function BankSoalForm({
             ref={formRef}
             id="admin-bank-soal-form"
             onSubmit={onSubmit}
-            className="rounded-2xl sm:rounded-3xl border border-border bg-white p-4 sm:p-6 shadow-sm overflow-hidden scroll-mt-24 sm:scroll-mt-28"
+            className="rounded-2xl sm:rounded-3xl border border-border bg-white p-4 sm:p-6 shadow-sm overflow-visible scroll-mt-24 sm:scroll-mt-28"
         >
             <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border pb-4">
                 <div>
@@ -131,36 +147,37 @@ export default function BankSoalForm({
             </div>
 
             <div className="mt-6 grid grid-cols-1 gap-4 md:grid-cols-2">
-                <label className="min-w-0 space-y-2 text-sm font-medium text-slate-700">
-                    <span>Mata Pelajaran</span>
-                    <select
-                        required
-                        value={bankForm.id_mapel}
-                        onChange={(event) => setBankForm((current) => ({ ...current, id_mapel: event.target.value }))}
-                        className="w-full min-w-0 rounded-2xl border border-slate-300 bg-white px-4 py-3 outline-none transition focus:border-slate-900"
-                    >
-                        <option value="">Pilih mapel</option>
-                        {mapelOptions.map((item) => (
-                            <option key={item.id_mapel} value={item.id_mapel}>
-                                {item.nama_lengkap || (item.tingkat ? `${item.nama_mapel} (Kelas ${item.tingkat})` : item.nama_mapel)}
-                            </option>
-                        ))}
-                    </select>
-                </label>
+                <FormSelect
+                    label="Mata Pelajaran"
+                    required
+                    value={bankForm.id_mapel}
+                    onChange={(nextVal) => setBankForm((current) => ({ ...current, id_mapel: nextVal }))}
+                    options={mapelSelectOptions}
+                    placeholder="Pilih mata pelajaran..."
+                    searchPlaceholder="Cari mata pelajaran..."
+                    emptyMessage="Mata pelajaran tidak ditemukan."
+                />
 
-                <label className="min-w-0 space-y-2 text-sm font-medium text-slate-700">
-                    <span>Jenis Soal</span>
-                    <select
-                        required
-                        value={bankForm.jenis_soal}
-                        onChange={(event) => setBankForm((current) => ({ ...current, jenis_soal: event.target.value }))}
-                        className="w-full min-w-0 rounded-2xl border border-slate-300 bg-white px-4 py-3 outline-none transition focus:border-slate-900"
-                    >
-                        <option value="pilihan_ganda">Pilihan Ganda</option>
-                        <option value="pilihan_ganda_kompleks">Pilihan Ganda Kompleks</option>
-                        <option value="esai">Esai</option>
-                    </select>
-                </label>
+                <FormSelect
+                    label="Jenis Soal"
+                    required
+                    value={bankForm.jenis_soal}
+                    onChange={(nextJenis) => {
+                        setBankForm((current) => ({
+                            ...current,
+                            jenis_soal: nextJenis,
+                            kunci_jawaban: nextJenis === 'benar_salah'
+                                ? (current.kunci_jawaban === 'Benar' || current.kunci_jawaban === 'Salah' ? current.kunci_jawaban : 'Benar')
+                                : current.jenis_soal === 'benar_salah' ? '' : current.kunci_jawaban,
+                            pasangan_menjodohkan: nextJenis === 'menjodohkan' && (!Array.isArray(current.pasangan_menjodohkan) || current.pasangan_menjodohkan.length < 2)
+                                ? [{ kiri: '', kanan: '' }, { kiri: '', kanan: '' }, { kiri: '', kanan: '' }]
+                                : current.pasangan_menjodohkan,
+                        }));
+                    }}
+                    options={JENIS_SOAL_OPTIONS}
+                    placeholder="Pilih jenis soal..."
+                    searchable={false}
+                />
 
                 <label className="min-w-0 space-y-2 text-sm font-medium text-slate-700">
                     <span>Topik Materi</span>
@@ -173,22 +190,15 @@ export default function BankSoalForm({
                     />
                 </label>
 
-                <label className="min-w-0 space-y-2 text-sm font-medium text-slate-700">
-                    <span>Level Kognitif Bloom</span>
-                    <select
-                        required
-                        value={bankForm.level_kognitif}
-                        onChange={(event) => setBankForm((current) => ({ ...current, level_kognitif: event.target.value }))}
-                        className="w-full min-w-0 rounded-2xl border border-slate-300 bg-white px-4 py-3 outline-none transition focus:border-slate-900"
-                    >
-                        <option value="">Pilih level Bloom</option>
-                        {BLOOM_OPTIONS.map((item) => (
-                            <option key={item} value={item}>
-                                {item}
-                            </option>
-                        ))}
-                    </select>
-                </label>
+                <FormSelect
+                    label="Level Kognitif Bloom"
+                    required
+                    value={bankForm.level_kognitif}
+                    onChange={(nextLevel) => setBankForm((current) => ({ ...current, level_kognitif: nextLevel }))}
+                    options={BLOOM_LEVEL_OPTIONS}
+                    placeholder="Pilih level kognitif (C1–C6)..."
+                    searchable={false}
+                />
 
                 <div className="min-w-0 space-y-2 text-sm font-medium text-slate-700 md:col-span-2">
                     <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-1">
@@ -379,20 +389,16 @@ export default function BankSoalForm({
 
                             {bankForm.audio_soal_url && !bankForm.hapus_audio && (
                                 <div className="pt-1">
-                                    <label className="block space-y-1 text-xs font-semibold text-slate-700">
-                                        <span>Batas Pemutaran Ulang Audio oleh Siswa (Standar Listening)</span>
-                                        <select
-                                            value={bankForm.batas_putar_audio ?? ''}
-                                            onChange={(e) => setBankForm(curr => ({ ...curr, batas_putar_audio: e.target.value }))}
-                                            className="w-full min-w-0 rounded-xl border border-slate-300 bg-white px-3 py-2 text-xs sm:text-sm font-medium text-slate-800 outline-none transition focus:border-indigo-600"
-                                        >
-                                            <option value="">Tanpa Batas (Bebas Putar Ulang)</option>
-                                            <option value="1">1 Kali Putar (Standar TOEFL Ketat)</option>
-                                            <option value="2">2 Kali Putar</option>
-                                            <option value="3">3 Kali Putar</option>
-                                            <option value="5">5 Kali Putar</option>
-                                        </select>
-                                    </label>
+                                    <FormSelect
+                                        label="Batas Pemutaran Ulang Audio oleh Siswa (Standar Listening)"
+                                        size="sm"
+                                        tone="indigo"
+                                        searchable={false}
+                                        value={bankForm.batas_putar_audio ?? ''}
+                                        onChange={(nextVal) => setBankForm(curr => ({ ...curr, batas_putar_audio: nextVal }))}
+                                        options={AUDIO_PLAY_LIMIT_OPTIONS}
+                                        placeholder="Pilih batas pemutaran audio..."
+                                    />
                                 </div>
                             )}
                         </div>
@@ -440,45 +446,64 @@ export default function BankSoalForm({
                     </div>
                 ) : null}
 
-                <label className="min-w-0 space-y-2 text-sm font-medium text-slate-700 md:col-span-2">
-                    <span>Kunci Jawaban</span>
-                    {bankForm.jenis_soal === 'pilihan_ganda_kompleks' ? (
-                        <div className="flex flex-wrap gap-4 pt-2">
-                            {bankForm.opsi_jawaban.filter(Boolean).map((opsi, idx) => (
-                                <label key={idx} className="flex items-center gap-2 cursor-pointer">
-                                    <input
-                                        type="checkbox"
-                                        value={opsi}
-                                        checked={bankForm.kunci_jawaban_kompleks.includes(opsi)}
-                                        onChange={(e) => {
-                                            const checked = e.target.checked;
-                                            const val = e.target.value;
-                                            setBankForm(curr => {
-                                                const next = new Set(curr.kunci_jawaban_kompleks);
-                                                if (checked) next.add(val);
-                                                else next.delete(val);
-                                                return { ...curr, kunci_jawaban_kompleks: Array.from(next) };
-                                            });
-                                        }}
-                                        className="h-4 w-4 rounded border-slate-300 text-slate-900 focus:ring-slate-900"
-                                    />
-                                    <span className="text-sm font-normal text-slate-700 break-words">{opsi}</span>
-                                </label>
-                            ))}
-                            {bankForm.opsi_jawaban.filter(Boolean).length === 0 && (
-                                <span className="text-xs text-slate-400">Isi opsi jawaban terlebih dahulu.</span>
-                            )}
-                        </div>
-                    ) : (
-                        <input
-                            required
-                            value={bankForm.kunci_jawaban}
-                            onChange={(event) => setBankForm((current) => ({ ...current, kunci_jawaban: event.target.value }))}
-                            className="w-full min-w-0 rounded-2xl border border-slate-300 bg-white px-4 py-3 outline-none transition focus:border-slate-900"
-                            placeholder={bankForm.jenis_soal === 'esai' ? 'Panduan jawaban esai' : 'Harus sama dengan salah satu opsi'}
+                {bankForm.jenis_soal === 'menjodohkan' ? (
+                    <div className="min-w-0 md:col-span-2">
+                        <MenjodohkanEditor
+                            pairs={bankForm.pasangan_menjodohkan || []}
+                            distractors={bankForm.pengecoh_menjodohkan || []}
+                            onChangePairs={(nextPairs) => setBankForm((current) => ({ ...current, pasangan_menjodohkan: nextPairs }))}
+                            onChangeDistractors={(nextDist) => setBankForm((current) => ({ ...current, pengecoh_menjodohkan: nextDist }))}
                         />
-                    )}
-                </label>
+                    </div>
+                ) : bankForm.jenis_soal === 'benar_salah' ? (
+                    <div className="min-w-0 space-y-2 text-sm font-medium text-slate-700 md:col-span-2">
+                        <span>Kunci Jawaban (Benar / Salah)</span>
+                        <BenarSalahEditor
+                            value={bankForm.kunci_jawaban}
+                            onChange={(val) => setBankForm((current) => ({ ...current, kunci_jawaban: val }))}
+                        />
+                    </div>
+                ) : (
+                    <label className="min-w-0 space-y-2 text-sm font-medium text-slate-700 md:col-span-2">
+                        <span>Kunci Jawaban</span>
+                        {bankForm.jenis_soal === 'pilihan_ganda_kompleks' ? (
+                            <div className="flex flex-wrap gap-4 pt-2">
+                                {bankForm.opsi_jawaban.filter(Boolean).map((opsi, idx) => (
+                                    <label key={idx} className="flex items-center gap-2 cursor-pointer">
+                                        <input
+                                            type="checkbox"
+                                            value={opsi}
+                                            checked={bankForm.kunci_jawaban_kompleks.includes(opsi)}
+                                            onChange={(e) => {
+                                                const checked = e.target.checked;
+                                                const val = e.target.value;
+                                                setBankForm(curr => {
+                                                    const next = new Set(curr.kunci_jawaban_kompleks);
+                                                    if (checked) next.add(val);
+                                                    else next.delete(val);
+                                                    return { ...curr, kunci_jawaban_kompleks: Array.from(next) };
+                                                });
+                                            }}
+                                            className="h-4 w-4 rounded border-slate-300 text-slate-900 focus:ring-slate-900"
+                                        />
+                                        <span className="text-sm font-normal text-slate-700 break-words">{opsi}</span>
+                                    </label>
+                                ))}
+                                {bankForm.opsi_jawaban.filter(Boolean).length === 0 && (
+                                    <span className="text-xs text-slate-400">Isi opsi jawaban terlebih dahulu.</span>
+                                )}
+                            </div>
+                        ) : (
+                            <input
+                                required
+                                value={bankForm.kunci_jawaban}
+                                onChange={(event) => setBankForm((current) => ({ ...current, kunci_jawaban: event.target.value }))}
+                                className="w-full min-w-0 rounded-2xl border border-slate-300 bg-white px-4 py-3 outline-none transition focus:border-slate-900"
+                                placeholder={bankForm.jenis_soal === 'esai' ? 'Panduan jawaban esai' : 'Harus sama dengan salah satu opsi'}
+                            />
+                        )}
+                    </label>
+                )}
 
                 {bankForm.jenis_soal === 'esai' && (
                     <>

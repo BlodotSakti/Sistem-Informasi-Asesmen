@@ -5,6 +5,7 @@ import FilterSelect from '../components/ui/FilterSelect';
 import AnalisisDiagnostikCard from '../components/ui/AnalisisDiagnostikCard';
 import ImageLightboxModal from '../components/ui/ImageLightboxModal';
 import CbtAudioPlayer from '../components/ui/CbtAudioPlayer';
+import { MenjodohkanReviewList } from '../components/ui/SoalJenisEditor';
 import { siswaNavigation } from './siswa/siswaNavigation';
 import { apiFetch, getMediaUrl } from '../lib/api';
 import { hasActiveSession } from '../lib/session';
@@ -453,9 +454,10 @@ export default function SiswaCbtHistoryPage({ session, onLogout }) {
                                                                 const imgSrc = getMediaUrl(item.gambar_soal_url || item.gambar_soal);
                                                                 const audioSrc = getMediaUrl(item.audio_soal_url || item.audio_soal);
 
+                                                                const isPartial = !isCorrect && Number(skorDiperoleh) > 0;
                                                                 return (
-                                                                    <div key={item.id_detail || idx} className={`rounded-2xl border p-4 ${isCorrect ? 'border-emerald-200 bg-emerald-50/30' : 'border-rose-200 bg-rose-50/30'}`}>
-                                                                        <div className="flex items-start justify-between mb-2">
+                                                                    <div key={item.id_detail || idx} className={`rounded-2xl border p-4 ${isCorrect ? 'border-emerald-200 bg-emerald-50/30' : isPartial ? 'border-amber-200 bg-amber-50/30' : 'border-rose-200 bg-rose-50/30'}`}>
+                                                                        <div className="flex flex-wrap items-start justify-between gap-2 mb-2">
                                                                             <div className="flex items-center gap-2">
                                                                                 <h4 className="font-semibold text-slate-800">Soal {idx + 1}</h4>
                                                                                 {item.taksonomi_bloom && (
@@ -464,8 +466,8 @@ export default function SiswaCbtHistoryPage({ session, onLogout }) {
                                                                                     </span>
                                                                                 )}
                                                                             </div>
-                                                                            <span className={`rounded-full px-3 py-1 text-xs font-bold ${isCorrect ? 'bg-emerald-100 text-emerald-700' : 'bg-rose-100 text-rose-700'}`}>
-                                                                                {isCorrect ? '✓ Benar' : '✗ Salah'} — {Number(skorDiperoleh).toFixed(2).replace(/\.00$/, '')}/{Number(bobotSoal).toFixed(2).replace(/\.00$/, '')}
+                                                                            <span className={`rounded-full px-3 py-1 text-xs font-bold ${isCorrect ? 'bg-emerald-100 text-emerald-700' : isPartial ? 'bg-amber-100 text-amber-800' : 'bg-rose-100 text-rose-700'}`}>
+                                                                                {isCorrect ? '✓ Benar' : isPartial ? '◐ Sebagian Benar' : '✗ Salah'} — {Number(skorDiperoleh).toFixed(2).replace(/\.00$/, '')}/{Number(bobotSoal).toFixed(2).replace(/\.00$/, '')}
                                                                             </span>
                                                                         </div>
                                                                         <p className="text-sm text-slate-600 mb-3 whitespace-pre-wrap">{item.isi_soal}</p>
@@ -501,8 +503,17 @@ export default function SiswaCbtHistoryPage({ session, onLogout }) {
                                                                             </div>
                                                                         )}
 
-                                                                        {/* Options with highlights */}
-                                                                        {item.opsi_jawaban && item.opsi_jawaban.length > 0 && (
+                                                                        {/* Options with highlights / Matching review */}
+                                                                        {item.jenis_soal === 'menjodohkan' ? (
+                                                                            <div className="mb-3">
+                                                                                <MenjodohkanReviewList
+                                                                                    opsiJawaban={item.opsi_jawaban}
+                                                                                    jawabanSiswa={jawabanSiswa}
+                                                                                    kunciJawaban={item.kunci_jawaban}
+                                                                                    showKunci={reviewData.sesi?.tampilkan_kunci !== false}
+                                                                                />
+                                                                            </div>
+                                                                        ) : Array.isArray(item.opsi_jawaban) && item.opsi_jawaban.length > 0 && (
                                                                             <div className="grid gap-2 mb-3">
                                                                                 {item.opsi_jawaban.map((opsi, oIdx) => {
                                                                                     let kunciArr = [item.kunci_jawaban];

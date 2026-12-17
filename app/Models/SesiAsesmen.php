@@ -186,9 +186,11 @@ class SesiAsesmen extends Model
         }
 
         if ($this->acak_soal && $selectedDetails->count() > 1) {
+            // Gunakan SHA-256 (non-linear) bukan CRC32 agar siswa dengan ID berurutan
+            // tidak menghasilkan pola XOR konstan yang membuat urutan soal identik.
             $selectedDetails = $selectedDetails->sortBy(function ($detail) use ($idSiswa, $attemptIndex) {
-                return sprintf('%u', crc32("sesi:{$this->id_sesi}:siswa:{$idSiswa}:att:{$attemptIndex}:detail:{$detail->id_detail}"));
-            })->values();
+                return hash('sha256', "sesi:{$this->id_sesi}:siswa:{$idSiswa}:att:{$attemptIndex}:detail:{$detail->id_detail}");
+            }, SORT_STRING)->values();
         }
 
         return [

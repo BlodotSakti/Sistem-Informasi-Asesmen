@@ -118,12 +118,36 @@ class DashboardSummaryTest extends TestCase
             'catatan_kelas' => 'Kelas berjalan baik.',
         ]);
 
+        // 1) Ujian akan datang
         SesiAsesmen::create([
             'id_kelas' => $kelas->id_kelas,
             'id_mapel' => $mapel->id_mapel,
-            'tipe_soal' => 'CBT',
+            'tipe_soal' => 'CBT Akan Datang',
             'jenis_asesmen' => 'posttest',
             'waktu_mulai' => now()->addDay(),
+            'waktu_selesai' => now()->addDays(2),
+            'durasi_menit' => 60,
+        ]);
+
+        // 2) Ujian yang sedang berlangsung (waktu_mulai sudah lewat, waktu_selesai belum lewat)
+        SesiAsesmen::create([
+            'id_kelas' => $kelas->id_kelas,
+            'id_mapel' => $mapel->id_mapel,
+            'tipe_soal' => 'CBT Sedang Berlangsung',
+            'jenis_asesmen' => 'ujian',
+            'waktu_mulai' => now()->subHours(2),
+            'waktu_selesai' => now()->addDays(3),
+            'durasi_menit' => 60,
+        ]);
+
+        // 3) Ujian yang sudah selesai (tidak boleh dihitung sebagai ujian aktif)
+        SesiAsesmen::create([
+            'id_kelas' => $kelas->id_kelas,
+            'id_mapel' => $mapel->id_mapel,
+            'tipe_soal' => 'CBT Sudah Selesai',
+            'jenis_asesmen' => 'ujian',
+            'waktu_mulai' => now()->subDays(5),
+            'waktu_selesai' => now()->subDay(),
             'durasi_menit' => 60,
         ]);
 
@@ -133,7 +157,9 @@ class DashboardSummaryTest extends TestCase
         $response->assertJsonPath('cards.total_kelas', 1);
         $response->assertJsonPath('cards.total_bank_soal', 1);
         $response->assertJsonPath('cards.total_penugasan', 1);
+        $response->assertJsonPath('cards.ujian_aktif', 2);
         $response->assertJsonPath('cards.total_berita_acara', 1);
+        $response->assertJsonCount(2, 'upcoming_schedules');
         $response->assertJsonCount(1, 'teaching_assignments');
         $response->assertJsonStructure(['cards', 'upcoming_schedules', 'quick_tips']);
     }

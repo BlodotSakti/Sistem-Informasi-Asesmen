@@ -7,7 +7,40 @@ import { formatDateTimeLabel } from '../lib/date';
 import useGuruWorkspace from '../hooks/useGuruWorkspace';
 import { guruNavigation } from './guru/guruNavigation';
 import FilterSelect from '../components/ui/FilterSelect';
+import FormSelect from '../components/ui/FormSelect';
 import ImageLightboxModal from '../components/ui/ImageLightboxModal';
+import { MenjodohkanReviewList } from '../components/ui/SoalJenisEditor';
+import {
+    JENIS_SOAL_OPTIONS,
+    BLOOM_LEVEL_OPTIONS,
+    formatJenisSoalLabel,
+    getJenisSoalBadgeClass,
+    formatKunciOrJawaban,
+} from '../lib/soalHelpers';
+
+const JENIS_ASESMEN_OPTIONS = [
+    {
+        value: 'ujian',
+        label: 'Ujian',
+        description: 'Evaluasi sumatif atau penilaian utama (UH, PTS, PAS)',
+        badge: 'Utama',
+        badgeClass: 'bg-rose-50 text-rose-700 border-rose-200',
+    },
+    {
+        value: 'pretest',
+        label: 'Pretest',
+        description: 'Pemetaan kemampuan awal siswa sebelum materi dimulai',
+        badge: 'Awal',
+        badgeClass: 'bg-sky-50 text-sky-700 border-sky-200',
+    },
+    {
+        value: 'posttest',
+        label: 'Posttest',
+        description: 'Pengukuran pemahaman siswa setelah pembelajaran selesai',
+        badge: 'Akhir',
+        badgeClass: 'bg-emerald-50 text-emerald-700 border-emerald-200',
+    },
+];
 
 export default function GuruJadwalCbtPage({ session, onLogout }) {
     const { summary, workspace, sesiAsesmenHistory, loading, reloadWorkspace } = useGuruWorkspace(session);
@@ -209,8 +242,14 @@ export default function GuruJadwalCbtPage({ session, onLogout }) {
         }
 
         const isEsai = (jenis) => jenis === 'esai' || jenis === 'essay';
-        const jenisSingkat = (jenis) => (isEsai(jenis) ? 'Esai' : jenis === 'pilihan_ganda_kompleks' ? 'PGK' : 'PG');
-        const jenisPanjang = (jenis) => (isEsai(jenis) ? 'Esai' : jenis === 'pilihan_ganda_kompleks' ? 'Pilihan Ganda Kompleks' : 'Pilihan Ganda');
+        const jenisSingkat = (jenis) => {
+            if (isEsai(jenis)) return 'Esai';
+            if (jenis === 'pilihan_ganda_kompleks') return 'PGK';
+            if (jenis === 'benar_salah') return 'B/S';
+            if (jenis === 'menjodohkan') return 'Cocok';
+            return 'PG';
+        };
+        const jenisPanjang = (jenis) => formatJenisSoalLabel(jenis);
         const HURUF = ['A', 'B', 'C', 'D', 'E', 'F', 'G', 'H'];
         const fmtNum = (n) => Math.round(Number(n || 0) * 100) / 100;
 
@@ -227,6 +266,9 @@ export default function GuruJadwalCbtPage({ session, onLogout }) {
         };
         const formatKunci = (q) => {
             if (isEsai(q.jenis_soal)) return String(q.kunci_jawaban ?? '');
+            if (q.jenis_soal === 'benar_salah' || q.jenis_soal === 'menjodohkan') {
+                return formatKunciOrJawaban(q.jenis_soal, q.kunci_jawaban);
+            }
             const arr = parseArr(q.kunci_jawaban);
             const list = arr || [q.kunci_jawaban];
             return list.filter((v) => v !== null && v !== undefined && String(v).trim() !== '').map((k) => labelOpsi(q, k)).join('; ');
@@ -235,6 +277,14 @@ export default function GuruJadwalCbtPage({ session, onLogout }) {
             const raw = jawab?.jawaban_siswa;
             if (raw === null || raw === undefined || String(raw).trim() === '') return '-';
             if (isEsai(q.jenis_soal)) return String(raw).trim();
+            if (q.jenis_soal === 'menjodohkan') {
+                const teks = formatKunciOrJawaban('menjodohkan', raw);
+                const mark = jawab?.is_correct ? '✓' : (Number(jawab?.skor_diperoleh) > 0 ? '◐' : '✗');
+                return `${teks} ${mark}`;
+            }
+            if (q.jenis_soal === 'benar_salah') {
+                return `${String(raw).trim()} ${jawab?.is_correct ? '✓' : '✗'}`;
+            }
             const arr = q.jenis_soal === 'pilihan_ganda_kompleks' ? parseArr(raw) : null;
             const teks = arr ? arr.map((a) => labelOpsi(q, a)).join(', ') : labelOpsi(q, raw);
             return `${teks} ${jawab?.is_correct ? '✓' : '✗'}`;
@@ -833,6 +883,11 @@ export default function GuruJadwalCbtPage({ session, onLogout }) {
     const submitSesiAsesmen = async (event) => {
         event.preventDefault();
         try {
+            if (!sesiForm.id_kelas || !sesiForm.id_mapel || !sesiForm.jenis_asesmen) {
+                showSuccessPopup('Validasi Gagal', 'Kelas, mata pelajaran, dan jenis asesmen wajib dipilih.', 'error');
+                return;
+            }
+
             const soalArr = Object.entries(selectedSoalMap)
                 .filter(([id, bobot]) => bobot > 0)
                 .map(([id, bobot]) => ({ id_soal: Number(id), bobot_nilai: Number(bobot) }));
@@ -1479,7 +1534,7 @@ export default function GuruJadwalCbtPage({ session, onLogout }) {
                                                             <span className="text-xs font-medium text-slate-500">Bobot: {s.bobot_nilai}</span>
                                                         </div>
                                                         <p className="text-sm text-slate-600 whitespace-pre-wrap">{s.isi_soal}</p>
-                                                        <p className="mt-1 text-xs text-emerald-600 font-medium whitespace-pre-wrap">Kunci: {(() => { try { const arr = JSON.parse(s.kunci_jawaban); if (Array.isArray(arr)) return arr.join(', '); } catch {} return s.kunci_jawaban; })()}</p>
+                                                        <p className="mt-1 text-xs text-emerald-600 font-medium whitespace-pre-wrap">Kunci: {formatKunciOrJawaban(s.jenis_soal, s.kunci_jawaban)}</p>
                                                         {(s.jenis_soal === 'esai' || s.jenis_soal === 'essay') && s.keywords && (
                                                             <p className="mt-1 text-xs text-indigo-600 font-medium whitespace-pre-wrap">Kata Kunci: {(() => { 
                                                                 if (Array.isArray(s.keywords)) return s.keywords.join(', ');
@@ -1798,11 +1853,8 @@ export default function GuruJadwalCbtPage({ session, onLogout }) {
                                                                                         const jawSiswa = dj?.jawaban_siswa || '-';
                                                                                         const kunci = soal.kunci_jawaban;
                                                                                         const isCorrect = dj?.is_correct;
-                                                                                        const formatVal = (v) => { 
-                                                                                            if (Array.isArray(v)) return v.join(', ');
-                                                                                            try { const a = JSON.parse(v); if (Array.isArray(a)) return a.join(', '); } catch {} 
-                                                                                            return v || '-'; 
-                                                                                        };
+                                                                                        const isPartial = !isCorrect && Number(dj?.skor_diperoleh || 0) > 0;
+                                                                                        const formatVal = (v) => formatKunciOrJawaban(soal.jenis_soal, v);
                                                                                         const isEsai = soal.jenis_soal === 'esai' || soal.jenis_soal === 'essay';
                                                                                         const maxBobotNum = Number(soal.bobot_nilai) || 0;
                                                                                         const kemiripan = maxBobotNum > 0 ? (Number(dj?.skor_diperoleh) || 0) / maxBobotNum : 0;
@@ -1811,11 +1863,14 @@ export default function GuruJadwalCbtPage({ session, onLogout }) {
                                                                                         const isEditTooLow = !Number.isNaN(parsedEditScore) && parsedEditScore < 0;
                                                                                         const isEditScoreInvalid = editScoreValue === '' || Number.isNaN(parsedEditScore) || isEditTooHigh || isEditTooLow;
                                                                                         return (
-                                                                                            <div key={soal.id_detail} className={`rounded-xl border px-4 py-3 text-xs ${isCorrect ? 'border-emerald-200 bg-emerald-50/50' : 'border-rose-200 bg-rose-50/50'}`}>
+                                                                                            <div key={soal.id_detail} className={`rounded-xl border px-4 py-3 text-xs ${isCorrect ? 'border-emerald-200 bg-emerald-50/50' : isPartial ? 'border-amber-200 bg-amber-50/40' : 'border-rose-200 bg-rose-50/50'}`}>
                                                                                                 <div className="flex items-center justify-between mb-3 border-b border-slate-200/50 pb-2">
                                                                                                     <div className="flex flex-col">
                                                                                                         <div className="flex items-center gap-2">
                                                                                                             <span className="font-bold text-slate-700">Soal {sIdx + 1}</span>
+                                                                                                            <span className="rounded bg-slate-100 px-1.5 py-0.5 text-[10px] font-semibold text-slate-600">
+                                                                                                                {formatJenisSoalLabel(soal.jenis_soal)}
+                                                                                                            </span>
                                                                                                             {soal.paket_soal && (
                                                                                                                 <span className="inline-flex items-center gap-1 rounded bg-violet-100 px-1.5 py-0.5 text-[10px] font-bold text-violet-700">
                                                                                                                     📦 {soal.paket_soal}
@@ -1825,8 +1880,8 @@ export default function GuruJadwalCbtPage({ session, onLogout }) {
                                                                                                     <span className="text-[10px] text-slate-400 mt-0.5">{soal.level_kognitif ? `Taksonomi Bloom: ${soal.level_kognitif}` : 'Level Kognitif tidak disetel'}</span>
                                                                                                 </div>
                                                                                                 <div className="text-right">
-                                                                                                    <div className={`font-bold ${isCorrect ? 'text-emerald-600' : 'text-rose-600'}`}>
-                                                                                                        {isCorrect ? '✓ Benar' : '✗ Salah'} ({dj?.skor_diperoleh ?? 0}/{soal.bobot_nilai})
+                                                                                                    <div className={`font-bold ${isCorrect ? 'text-emerald-600' : isPartial ? 'text-amber-700' : 'text-rose-600'}`}>
+                                                                                                        {isCorrect ? '✓ Benar' : isPartial ? '◐ Sebagian Benar' : '✗ Salah'} ({dj?.skor_diperoleh ?? 0}/{soal.bobot_nilai})
                                                                                                     </div>
                                                                                                     {isEsai && (
                                                                                                         <div className="text-[10px] text-slate-500 mt-0.5 font-semibold">Kemiripan: {(kemiripan * 100).toFixed(0)}%</div>
@@ -1869,22 +1924,31 @@ export default function GuruJadwalCbtPage({ session, onLogout }) {
                                                                                                 )}
                                                                                             </div>
 
-                                                                                            <div className="grid gap-4 sm:grid-cols-2 mt-1">
-                                                                                                <div>
-                                                                                                    <span className="text-slate-500 block mb-1">Jawaban Siswa:</span>
-                                                                                                    <span className="text-slate-800 font-medium whitespace-pre-wrap">{formatVal(jawSiswa)}</span>
+                                                                                            {soal.jenis_soal === 'menjodohkan' ? (
+                                                                                                <MenjodohkanReviewList
+                                                                                                    opsiJawaban={soal.opsi_jawaban}
+                                                                                                    jawabanSiswa={dj?.jawaban_siswa}
+                                                                                                    kunciJawaban={kunci}
+                                                                                                    showKunci={true}
+                                                                                                />
+                                                                                            ) : (
+                                                                                                <div className="grid gap-4 sm:grid-cols-2 mt-1">
+                                                                                                    <div>
+                                                                                                        <span className="text-slate-500 block mb-1">Jawaban Siswa:</span>
+                                                                                                        <span className="text-slate-800 font-medium whitespace-pre-wrap">{formatVal(jawSiswa)}</span>
+                                                                                                    </div>
+                                                                                                    <div>
+                                                                                                        <span className="text-slate-500 block mb-1">Kunci:</span>
+                                                                                                        <span className="text-emerald-700 font-medium whitespace-pre-wrap">{formatVal(kunci)}</span>
+                                                                                                        {isEsai && soal.keywords && (
+                                                                                                            <div className="mt-3">
+                                                                                                                <span className="text-slate-500 block mb-1">Kata Kunci:</span>
+                                                                                                                <span className="text-indigo-600 font-medium whitespace-pre-wrap">{formatVal(soal.keywords)}</span>
+                                                                                                            </div>
+                                                                                                        )}
+                                                                                                    </div>
                                                                                                 </div>
-                                                                                                <div>
-                                                                                                    <span className="text-slate-500 block mb-1">Kunci:</span>
-                                                                                                    <span className="text-emerald-700 font-medium whitespace-pre-wrap">{formatVal(kunci)}</span>
-                                                                                                    {isEsai && soal.keywords && (
-                                                                                                        <div className="mt-3">
-                                                                                                            <span className="text-slate-500 block mb-1">Kata Kunci:</span>
-                                                                                                            <span className="text-indigo-600 font-medium whitespace-pre-wrap">{formatVal(soal.keywords)}</span>
-                                                                                                        </div>
-                                                                                                    )}
-                                                                                                </div>
-                                                                                            </div>
+                                                                                            )}
 
                                                                                             {isEsai && canManageDetail && (
                                                                                                 <div className="mt-4 pt-3 border-t border-slate-200/50 flex flex-col items-end gap-1.5">
@@ -2090,11 +2154,21 @@ export default function GuruJadwalCbtPage({ session, onLogout }) {
                 )}
 
                 {isSesiModalOpen && (
-                    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4">
-                        <form onSubmit={submitSesiAsesmen} className="w-full max-w-5xl overflow-hidden rounded-3xl bg-white shadow-xl">
-                            <div className="border-b border-border px-6 py-5 flex justify-between items-center">
-                                <h3 className="text-xl font-semibold text-slate-900">Buat Jadwal Asesmen (CBT)</h3>
-                                <button type="button" onClick={() => { setIsSesiModalOpen(false); setEditingSesiId(null); }} className="text-slate-400 hover:text-slate-600">&times;</button>
+                    <div className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-black/50 p-0 sm:p-4 backdrop-blur-[1px]">
+                        <form onSubmit={submitSesiAsesmen} className="flex max-h-[94dvh] sm:max-h-[90vh] w-full max-w-5xl flex-col overflow-hidden rounded-t-3xl sm:rounded-3xl bg-white shadow-2xl">
+                            <div className="shrink-0 border-b border-border px-4 py-4 sm:px-6 sm:py-5 flex justify-between items-center gap-3">
+                                <div className="min-w-0">
+                                    <h3 className="text-lg sm:text-xl font-semibold text-slate-900 truncate">Buat Jadwal Asesmen (CBT)</h3>
+                                    <p className="text-xs text-slate-500 mt-0.5 hidden sm:block">Atur kelas, mata pelajaran, waktu pelaksanaan, dan distribusi soal ujian.</p>
+                                </div>
+                                <button
+                                    type="button"
+                                    aria-label="Tutup modal jadwal CBT"
+                                    onClick={() => { setIsSesiModalOpen(false); setEditingSesiId(null); }}
+                                    className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full text-xl leading-none text-slate-400 transition hover:bg-slate-100 hover:text-slate-700"
+                                >
+                                    &times;
+                                </button>
                             </div>
                             <style>{`
                                 .datetime-left-icon {
@@ -2102,83 +2176,83 @@ export default function GuruJadwalCbtPage({ session, onLogout }) {
                                 }
                                 .datetime-left-icon::-webkit-calendar-picker-indicator {
                                     position: absolute;
-                                    left: 16px;
+                                    left: 14px;
                                     cursor: pointer;
                                 }
                                 .datetime-left-icon::-webkit-datetime-edit {
                                     padding-left: 24px;
                                 }
                             `}</style>
-                            <div className="p-6 space-y-4 max-h-[85vh] overflow-y-auto">
-                                <div className="grid gap-4 md:grid-cols-2">
-                                    <label className="space-y-2 text-sm font-medium text-slate-700 block min-w-0">
-                                        <span>Kelas</span>
-                                        <div className="relative">
-                                            <select required value={sesiForm.id_kelas} onChange={e => setSesiForm(c => ({...c, id_kelas: e.target.value}))} className="w-full appearance-none rounded-2xl border border-slate-300 bg-slate-50/50 hover:bg-slate-50 px-4 py-3 pr-10 text-slate-800 outline-none transition-all focus:border-primary focus:ring-2 focus:ring-primary/20 truncate">
-                                                <option value="">Pilih kelas</option>
-                                                {(workspace.kelas_options || []).map(item => <option key={item.id_kelas} value={item.id_kelas}>{item.nama_kelas}</option>)}
-                                            </select>
-                                            <div className="pointer-events-none absolute inset-y-0 right-0 flex items-center pr-4 text-slate-400">
-                                                <svg className="h-5 w-5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M8 9l4-4 4 4m0 6l-4 4-4-4"></path></svg>
-                                            </div>
-                                        </div>
-                                    </label>
-                                    <label className="space-y-2 text-sm font-medium text-slate-700 block min-w-0">
-                                        <span>Mata Pelajaran</span>
-                                        <div className="relative">
-                                            <select required value={sesiForm.id_mapel} onChange={e => setSesiForm(c => ({...c, id_mapel: e.target.value}))} className="w-full appearance-none rounded-2xl border border-slate-300 bg-slate-50/50 hover:bg-slate-50 px-4 py-3 pr-10 text-slate-800 outline-none transition-all focus:border-primary focus:ring-2 focus:ring-primary/20 truncate">
-                                                <option value="">Pilih mata pelajaran</option>
-                                                {(workspace.mapel_options || []).map(item => <option key={item.id_mapel} value={item.id_mapel}>{item.nama_lengkap || item.nama_mapel}</option>)}
-                                            </select>
-                                            <div className="pointer-events-none absolute inset-y-0 right-0 flex items-center pr-4 text-slate-400">
-                                                <svg className="h-5 w-5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M8 9l4-4 4 4m0 6l-4 4-4-4"></path></svg>
-                                            </div>
-                                        </div>
-                                    </label>
-                                    <label className="space-y-2 text-sm font-medium text-slate-700">
+                            <div className="min-h-0 flex-1 overflow-y-auto overflow-x-hidden p-4 sm:p-6 space-y-5">
+                                <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
+                                    <FormSelect
+                                        label="Kelas"
+                                        required
+                                        value={sesiForm.id_kelas}
+                                        onChange={(nextVal) => setSesiForm(c => ({ ...c, id_kelas: nextVal }))}
+                                        options={(workspace.kelas_options || []).map((item) => ({
+                                            value: String(item.id_kelas),
+                                            label: item.nama_kelas,
+                                            icon: '🏫',
+                                        }))}
+                                        placeholder="Pilih kelas..."
+                                        searchPlaceholder="Cari nama kelas..."
+                                        emptyMessage="Kelas tidak ditemukan."
+                                    />
+                                    <FormSelect
+                                        label="Mata Pelajaran"
+                                        required
+                                        value={sesiForm.id_mapel}
+                                        onChange={(nextVal) => setSesiForm(c => ({ ...c, id_mapel: nextVal }))}
+                                        options={(workspace.mapel_options || []).map((item) => ({
+                                            value: String(item.id_mapel),
+                                            label: item.nama_lengkap || item.nama_mapel,
+                                            icon: '📚',
+                                        }))}
+                                        placeholder="Pilih mata pelajaran..."
+                                        searchPlaceholder="Cari mata pelajaran..."
+                                        emptyMessage="Mata pelajaran tidak ditemukan."
+                                    />
+                                    <label className="min-w-0 space-y-2 text-sm font-medium text-slate-700 block">
                                         <span>Tipe Soal (Label)</span>
-                                        <input required value={sesiForm.tipe_soal} onChange={e => setSesiForm(c => ({...c, tipe_soal: e.target.value}))} className="w-full rounded-2xl border border-slate-300 px-4 py-3 outline-none transition focus:border-slate-900" placeholder="Contoh: Soal UTS Genap" />
+                                        <input required value={sesiForm.tipe_soal} onChange={e => setSesiForm(c => ({...c, tipe_soal: e.target.value}))} className="w-full min-w-0 rounded-2xl border border-slate-300 bg-white px-4 py-3 text-sm outline-none transition focus:border-primary focus:ring-4 focus:ring-primary/10" placeholder="Contoh: Soal UTS Genap" />
                                     </label>
-                                    <label className="space-y-2 text-sm font-medium text-slate-700 block min-w-0">
-                                        <span>Jenis Asesmen</span>
-                                        <div className="relative">
-                                            <select required value={sesiForm.jenis_asesmen} onChange={e => setSesiForm(c => ({...c, jenis_asesmen: e.target.value}))} className="w-full appearance-none rounded-2xl border border-slate-300 bg-slate-50/50 hover:bg-slate-50 px-4 py-3 pr-10 text-slate-800 outline-none transition-all focus:border-primary focus:ring-2 focus:ring-primary/20 truncate">
-                                                <option value="ujian">Ujian</option>
-                                                <option value="pretest">Pretest</option>
-                                                <option value="posttest">Posttest</option>
-                                            </select>
-                                            <div className="pointer-events-none absolute inset-y-0 right-0 flex items-center pr-4 text-slate-400">
-                                                <svg className="h-5 w-5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M8 9l4-4 4 4m0 6l-4 4-4-4"></path></svg>
-                                            </div>
-                                        </div>
-                                    </label>
-                                    <div className="space-y-2">
-                                        <label className="text-sm font-semibold text-slate-700">Waktu Mulai</label>
-                                        <input required type="datetime-local" value={sesiForm.waktu_mulai} onChange={e => setSesiForm(c => ({...c, waktu_mulai: e.target.value}))} className="datetime-left-icon w-full rounded-2xl border border-slate-300 px-4 py-3 outline-none transition focus:border-slate-900" />
+                                    <FormSelect
+                                        label="Jenis Asesmen"
+                                        required
+                                        searchable={false}
+                                        value={sesiForm.jenis_asesmen}
+                                        onChange={(nextVal) => setSesiForm(c => ({ ...c, jenis_asesmen: nextVal }))}
+                                        options={JENIS_ASESMEN_OPTIONS}
+                                        placeholder="Pilih jenis asesmen..."
+                                    />
+                                    <div className="min-w-0 space-y-2">
+                                        <label className="block text-sm font-medium text-slate-700">Waktu Mulai</label>
+                                        <input required type="datetime-local" value={sesiForm.waktu_mulai} onChange={e => setSesiForm(c => ({...c, waktu_mulai: e.target.value}))} className="datetime-left-icon w-full min-w-0 max-w-full rounded-2xl border border-slate-300 bg-white px-4 py-3 text-sm outline-none transition focus:border-primary focus:ring-4 focus:ring-primary/10" />
                                     </div>
-                                    <div className="space-y-2">
-                                        <label className="text-sm font-semibold text-slate-700">Waktu Berakhir</label>
-                                        <input required type="datetime-local" value={sesiForm.waktu_selesai} onChange={e => setSesiForm(c => ({...c, waktu_selesai: e.target.value}))} className="datetime-left-icon w-full rounded-2xl border border-slate-300 px-4 py-3 outline-none transition focus:border-slate-900" />
+                                    <div className="min-w-0 space-y-2">
+                                        <label className="block text-sm font-medium text-slate-700">Waktu Berakhir</label>
+                                        <input required type="datetime-local" value={sesiForm.waktu_selesai} onChange={e => setSesiForm(c => ({...c, waktu_selesai: e.target.value}))} className="datetime-left-icon w-full min-w-0 max-w-full rounded-2xl border border-slate-300 bg-white px-4 py-3 text-sm outline-none transition focus:border-primary focus:ring-4 focus:ring-primary/10" />
                                     </div>
-                                    <label className="space-y-2 text-sm font-medium text-slate-700">
+                                    <label className="min-w-0 space-y-2 text-sm font-medium text-slate-700 block">
                                         <span>Durasi (Menit)</span>
-                                        <input required type="number" min="1" value={sesiForm.durasi_menit} onChange={e => setSesiForm(c => ({...c, durasi_menit: e.target.value}))} className="w-full rounded-2xl border border-slate-300 px-4 py-3 outline-none transition focus:border-slate-900" />
+                                        <input required type="number" min="1" value={sesiForm.durasi_menit} onChange={e => setSesiForm(c => ({...c, durasi_menit: e.target.value}))} className="w-full min-w-0 rounded-2xl border border-slate-300 bg-white px-4 py-3 text-sm outline-none transition focus:border-primary focus:ring-4 focus:ring-primary/10" />
                                     </label>
-                                    <label className="space-y-2 text-sm font-medium text-slate-700">
+                                    <label className="min-w-0 space-y-2 text-sm font-medium text-slate-700 block">
                                         <span>Token Ujian (Opsional)</span>
-                                        <div className="flex gap-2">
-                                            <input type="text" maxLength="10" placeholder="Contoh: CBT123" value={sesiForm.token} onChange={e => setSesiForm(c => ({...c, token: e.target.value.toUpperCase()}))} className="w-full rounded-2xl border border-slate-300 px-4 py-3 outline-none transition focus:border-slate-900 font-mono uppercase" />
-                                            <button type="button" onClick={() => setSesiForm(c => ({...c, token: Math.random().toString(36).substring(2, 8).toUpperCase()}))} className="shrink-0 px-4 py-2 bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-semibold rounded-2xl transition border border-slate-200">
+                                        <div className="flex items-stretch gap-2 min-w-0">
+                                            <input type="text" maxLength="10" placeholder="Contoh: CBT123" value={sesiForm.token} onChange={e => setSesiForm(c => ({...c, token: e.target.value.toUpperCase()}))} className="min-w-0 flex-1 rounded-2xl border border-slate-300 bg-white px-4 py-3 text-sm outline-none transition focus:border-primary focus:ring-4 focus:ring-primary/10 font-mono uppercase" />
+                                            <button type="button" onClick={() => setSesiForm(c => ({...c, token: Math.random().toString(36).substring(2, 8).toUpperCase()}))} className="shrink-0 px-3.5 sm:px-4 py-2 bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-semibold rounded-2xl transition border border-slate-200 whitespace-nowrap">
                                                 Acak Token
                                             </button>
                                         </div>
                                     </label>
                                 </div>
 
-                                <div className="mt-4 grid gap-3 sm:grid-cols-2">
-                                    <div className="rounded-2xl border border-border bg-slate-50 px-4 py-3.5">
+                                <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                                    <div className="min-w-0 rounded-2xl border border-border bg-slate-50 px-3.5 sm:px-4 py-3.5">
                                         <div className="flex items-center justify-between gap-3">
-                                            <div>
+                                            <div className="min-w-0">
                                                 <p className="text-sm font-semibold text-slate-900">Boleh Dikerjakan Ulang</p>
                                                 <p className="text-xs text-slate-500">Siswa dapat mengerjakan ujian lebih dari satu kali.</p>
                                             </div>
@@ -2199,7 +2273,7 @@ export default function GuruJadwalCbtPage({ session, onLogout }) {
                                         </div>
                                         {sesiForm.boleh_ulang && (
                                             <div className="mt-3 pt-3 border-t border-slate-200/80 space-y-1.5">
-                                                <div className="flex items-center justify-between gap-2">
+                                                <div className="flex flex-wrap items-center justify-between gap-2">
                                                     <label htmlFor="input-maks-percobaan" className="text-xs font-semibold text-slate-700">
                                                         Batas Maksimal Pengerjaan (Opsional)
                                                     </label>
@@ -2225,8 +2299,8 @@ export default function GuruJadwalCbtPage({ session, onLogout }) {
                                         )}
                                     </div>
 
-                                    <div className="flex items-center justify-between gap-3 rounded-2xl border border-border bg-slate-50 px-4 py-3.5">
-                                        <div>
+                                    <div className="min-w-0 flex items-center justify-between gap-3 rounded-2xl border border-border bg-slate-50 px-3.5 sm:px-4 py-3.5">
+                                        <div className="min-w-0">
                                             <p className="text-sm font-semibold text-slate-900">Tampilkan Kunci Jawaban ke Siswa</p>
                                             <p className="text-xs text-slate-500">Siswa dapat melihat kunci jawaban di menu Riwayat.</p>
                                         </div>
@@ -2241,9 +2315,9 @@ export default function GuruJadwalCbtPage({ session, onLogout }) {
                                         </button>
                                     </div>
 
-                                    <div className="flex items-center justify-between gap-3 rounded-2xl border border-violet-200 bg-violet-50/50 px-4 py-3.5">
-                                        <div>
-                                            <div className="flex items-center gap-1.5">
+                                    <div className="min-w-0 flex items-center justify-between gap-3 rounded-2xl border border-violet-200 bg-violet-50/50 px-3.5 sm:px-4 py-3.5">
+                                        <div className="min-w-0">
+                                            <div className="flex flex-wrap items-center gap-1.5">
                                                 <p className="text-sm font-semibold text-slate-900">📦 Distribusi Multi-Paket Otomatis</p>
                                                 <span className="rounded-full bg-violet-100 px-2 py-0.5 text-[10px] font-bold text-violet-700">Anti-Menyontek</span>
                                             </div>
@@ -2266,9 +2340,9 @@ export default function GuruJadwalCbtPage({ session, onLogout }) {
                                         </button>
                                     </div>
 
-                                    <div className="flex items-center justify-between gap-3 rounded-2xl border border-indigo-200 bg-indigo-50/40 px-4 py-3.5">
-                                        <div>
-                                            <div className="flex items-center gap-1.5">
+                                    <div className="min-w-0 flex items-center justify-between gap-3 rounded-2xl border border-indigo-200 bg-indigo-50/40 px-3.5 sm:px-4 py-3.5">
+                                        <div className="min-w-0">
+                                            <div className="flex flex-wrap items-center gap-1.5">
                                                 <p className="text-sm font-semibold text-slate-900">🔀 Acak Urutan Nomor Soal</p>
                                                 <span className="rounded-full bg-indigo-100 px-2 py-0.5 text-[10px] font-bold text-indigo-700">Per Siswa</span>
                                             </div>
@@ -2522,9 +2596,9 @@ export default function GuruJadwalCbtPage({ session, onLogout }) {
                                                 </div>
                                             )}
 
-                                            <div className="flex flex-col xl:flex-row items-start xl:items-center justify-between mb-2 gap-4">
-                                                <div className="flex flex-wrap items-center gap-2">
-                                                    <h4 className="text-base font-semibold text-slate-900 whitespace-nowrap">
+                                            <div className="space-y-3 mb-3">
+                                                <div className="flex flex-wrap items-center justify-between gap-2">
+                                                    <h4 className="text-sm sm:text-base font-semibold text-slate-900">
                                                         Pilih Soal dari Bank Soal ({selectedIds.length} Terpilih)
                                                     </h4>
                                                     {filteredBankSoal.length > 0 && (
@@ -2547,7 +2621,7 @@ export default function GuruJadwalCbtPage({ session, onLogout }) {
                                                                     return next;
                                                                 });
                                                             }}
-                                                            className="rounded-lg border border-slate-300 bg-white px-2.5 py-1 text-xs font-semibold text-slate-700 hover:bg-slate-50 transition"
+                                                            className="rounded-xl border border-slate-300 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50 transition"
                                                         >
                                                             {filteredBankSoal.every(item => !!selectedSoalMap[item.id_soal])
                                                                 ? 'Batal Pilih Tampilan Ini'
@@ -2555,21 +2629,28 @@ export default function GuruJadwalCbtPage({ session, onLogout }) {
                                                         </button>
                                                     )}
                                                 </div>
-                                                
-                                                {/* Filters */}
-                                                <div className="flex flex-wrap xl:flex-nowrap items-center gap-2 w-full xl:w-auto">
-                                                    <input
-                                                        type="text"
-                                                        placeholder="Cari isi soal..."
-                                                        value={bankSearch}
-                                                        onChange={(e) => setBankSearch(e.target.value)}
-                                                        className="rounded-lg border border-slate-300 px-3 py-1.5 text-sm outline-none focus:border-primary focus:ring-1 focus:ring-primary w-full sm:w-44"
-                                                    />
+
+                                                {/* Filters — responsive grid (no horizontal modal overflow) */}
+                                                <div className="relative z-20 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-2.5 w-full">
+                                                    <div className="relative sm:col-span-2 lg:col-span-1">
+                                                        <svg className="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                                                            <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M21 21l-4.35-4.35M17 11a6 6 0 11-12 0 6 6 0 0112 0z" />
+                                                        </svg>
+                                                        <input
+                                                            type="text"
+                                                            placeholder="Cari isi soal..."
+                                                            value={bankSearch}
+                                                            onChange={(e) => setBankSearch(e.target.value)}
+                                                            className="w-full min-w-0 rounded-2xl border border-slate-200 bg-white py-2.5 pl-9 pr-3.5 text-sm text-slate-700 shadow-sm outline-none transition focus:border-primary focus:ring-2 focus:ring-primary/15"
+                                                        />
+                                                    </div>
                                                     <FilterSelect
                                                         value={bankFilterPaket}
                                                         onChange={setBankFilterPaket}
                                                         placeholder="Semua Paket"
+                                                        icon="📦"
                                                         align="left"
+                                                        className="w-full"
                                                         options={[
                                                             { value: '', label: 'Semua Paket' },
                                                             { value: '__TANPA_PAKET__', label: 'Tanpa Paket (Umum)' },
@@ -2580,34 +2661,33 @@ export default function GuruJadwalCbtPage({ session, onLogout }) {
                                                         value={bankFilterLevel}
                                                         onChange={setBankFilterLevel}
                                                         placeholder="Semua Level"
+                                                        icon="🧠"
                                                         align="left"
+                                                        className="w-full"
                                                         options={[
                                                             { value: '', label: 'Semua Level' },
-                                                            { value: 'C1', label: 'C1 - Mengingat' },
-                                                            { value: 'C2', label: 'C2 - Memahami' },
-                                                            { value: 'C3', label: 'C3 - Mengaplik.' },
-                                                            { value: 'C4', label: 'C4 - Menganal.' },
-                                                            { value: 'C5', label: 'C5 - Mengeval.' },
-                                                            { value: 'C6', label: 'C6 - Mencipta' },
+                                                            ...BLOOM_LEVEL_OPTIONS.map(opt => ({ value: opt.value, label: opt.label })),
                                                         ]}
                                                     />
                                                     <FilterSelect
                                                         value={bankFilterJenis}
                                                         onChange={setBankFilterJenis}
                                                         placeholder="Semua Jenis"
-                                                        align="right"
+                                                        icon="❓"
+                                                        align="left"
+                                                        className="w-full"
                                                         options={[
                                                             { value: '', label: 'Semua Jenis' },
-                                                            { value: 'pilihan_ganda', label: 'Pilihan Ganda' },
-                                                            { value: 'pilihan_ganda_kompleks', label: 'PG Kompleks' },
-                                                            { value: 'esai', label: 'Esai' },
+                                                            ...JENIS_SOAL_OPTIONS.map(opt => ({ value: opt.value, label: opt.label })),
                                                         ]}
                                                     />
                                                     <FilterSelect
                                                         value={bankFilterMedia}
                                                         onChange={setBankFilterMedia}
                                                         placeholder="Semua Media"
+                                                        icon="🖼️"
                                                         align="right"
+                                                        className="w-full"
                                                         options={[
                                                             { value: '', label: 'Semua Media' },
                                                             { value: 'gambar', label: '🖼️ Ada Gambar' },
@@ -2618,14 +2698,13 @@ export default function GuruJadwalCbtPage({ session, onLogout }) {
                                             </div>
                                             
                                             {/* Petunjuk Geser Tabel (hanya muncul di layar kecil) */}
-
-                                            <p className="text-[11px] sm:text-xs text-slate-500 mb-2 italic flex items-center">
-                                                <svg className="w-3 h-3 mr-1" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M8 7h12m0 0l-4-4m4 4l-4 4m0 6H4m0 0l4 4m-4-4l4-4"></path></svg>
+                                            <p className="text-[11px] sm:text-xs text-slate-500 mb-2 italic flex items-center lg:hidden">
+                                                <svg className="w-3 h-3 mr-1 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M8 7h12m0 0l-4-4m4 4l-4 4m0 6H4m0 0l4 4m-4-4l4-4"></path></svg>
                                                 Geser tabel ke kanan/kiri untuk melihat detail selengkapnya
                                             </p>
-                                            <div className="max-h-[50vh] overflow-y-auto overflow-x-auto border border-border rounded-xl shadow-sm">
+                                            <div className="relative z-10 max-h-[45vh] overflow-y-auto overflow-x-auto border border-border rounded-2xl shadow-sm">
                                         <table className="min-w-full text-left text-sm divide-y divide-slate-200">
-                                            <thead className="bg-slate-50 sticky top-0">
+                                            <thead className="bg-slate-50 sticky top-0 z-10">
                                                 <tr>
                                                     <th className="px-4 py-3 font-semibold text-slate-600">Pilih</th>
                                                     <th className="px-4 py-3 font-semibold text-slate-600">Isi Soal</th>
@@ -2714,7 +2793,11 @@ export default function GuruJadwalCbtPage({ session, onLogout }) {
                                                             </div>
                                                         </td>
                                                         <td className="px-4 py-3">{item.topik_materi}</td>
-                                                        <td className="px-4 py-3 capitalize">{item.jenis_soal.replace(/_/g, ' ')}</td>
+                                                        <td className="px-4 py-3 whitespace-nowrap">
+                                                            <span className={`inline-flex items-center rounded-md border px-2 py-0.5 text-xs font-semibold ${getJenisSoalBadgeClass(item.jenis_soal)}`}>
+                                                                {formatJenisSoalLabel(item.jenis_soal)}
+                                                            </span>
+                                                        </td>
                                                         <td className="px-4 py-3">
                                                             <input 
                                                                 type="number"
@@ -2747,9 +2830,9 @@ export default function GuruJadwalCbtPage({ session, onLogout }) {
                                     );
                                 })()}
                             </div>
-                            <div className="border-t border-border bg-slate-50 px-6 py-4 flex justify-end gap-3">
-                                <button type="button" onClick={() => { setIsSesiModalOpen(false); setEditingSesiId(null); }} className="rounded-full px-5 py-2 text-sm font-medium text-slate-600 transition hover:bg-slate-200">Batal</button>
-                                <button type="submit" disabled={Object.keys(selectedSoalMap).length === 0} className="rounded-full bg-primary px-5 py-2 text-sm font-semibold text-white transition hover:bg-primary/85 disabled:opacity-50 disabled:cursor-not-allowed">
+                            <div className="shrink-0 border-t border-border bg-slate-50 px-4 py-3.5 sm:px-6 sm:py-4 flex flex-col-reverse sm:flex-row sm:items-center sm:justify-end gap-2.5 sm:gap-3">
+                                <button type="button" onClick={() => { setIsSesiModalOpen(false); setEditingSesiId(null); }} className="w-full sm:w-auto rounded-full border border-slate-200 bg-white sm:border-transparent sm:bg-transparent px-5 py-2.5 sm:py-2 text-sm font-medium text-slate-600 transition hover:bg-slate-200">Batal</button>
+                                <button type="submit" disabled={Object.keys(selectedSoalMap).length === 0} className="w-full sm:w-auto rounded-full bg-primary px-5 py-2.5 sm:py-2 text-sm font-semibold text-white transition hover:bg-primary/85 disabled:opacity-50 disabled:cursor-not-allowed">
                                     {editingSesiId ? 'Simpan Perubahan' : 'Simpan Jadwal & Aktifkan'}
                                 </button>
                             </div>

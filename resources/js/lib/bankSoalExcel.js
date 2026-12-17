@@ -94,6 +94,50 @@ export function downloadBankSoalTemplateExcel(filename = 'Template_Import_Soal_S
             'Langkah Matematis (Opsional)': '',
             'Bobot Matematika (SymPy)': '',
         },
+        {
+            'Mata Pelajaran': 'Bahasa Indonesia (X)',
+            'Isi Soal': 'CPU merupakan komponen fisik (hardware) yang berfungsi sebagai pusat pemrosesan data pada komputer.',
+            'Gambar Pendukung (Opsional)': '',
+            'Opsi A': '',
+            'Opsi B': '',
+            'Opsi C': '',
+            'Opsi D': '',
+            'Opsi E': '',
+            'Kunci Jawaban': 'Benar',
+            'Jenis Soal': 'Benar Salah',
+            'Topik Materi': 'Perangkat Keras',
+            'Paket Soal (Opsional)': 'Paket A',
+            'Level Kognitif Bloom': 'C1',
+            'Kata Kunci Penilaian AI': '',
+            'Bobot Aturan (Rule-Based)': '',
+            'Bobot Makna (LSA)': '',
+            'Ambang Minimal Kata Kunci / Tgate (%)': '',
+            'Target Minimal Kata Kunci (Opsional)': '',
+            'Langkah Matematis (Opsional)': '',
+            'Bobot Matematika (SymPy)': '',
+        },
+        {
+            'Mata Pelajaran': 'Bahasa Indonesia (X)',
+            'Isi Soal': 'Pasangkan perangkat keras komputer berikut dengan fungsinya yang tepat!',
+            'Gambar Pendukung (Opsional)': '',
+            'Opsi A': 'CPU => Pusat pemrosesan data',
+            'Opsi B': 'RAM => Penyimpanan sementara saat program berjalan',
+            'Opsi C': 'SSD => Penyimpanan permanen berkecepatan tinggi',
+            'Opsi D': 'GPU => Pengolah grafis dan tampilan layar',
+            'Opsi E': '',
+            'Kunci Jawaban': '',
+            'Jenis Soal': 'Mencocokkan',
+            'Topik Materi': 'Perangkat Keras',
+            'Paket Soal (Opsional)': 'Paket B',
+            'Level Kognitif Bloom': 'C2',
+            'Kata Kunci Penilaian AI': '',
+            'Bobot Aturan (Rule-Based)': '',
+            'Bobot Makna (LSA)': '',
+            'Ambang Minimal Kata Kunci / Tgate (%)': '',
+            'Target Minimal Kata Kunci (Opsional)': '',
+            'Langkah Matematis (Opsional)': '',
+            'Bobot Matematika (SymPy)': '',
+        },
     ];
 
     const worksheet = XLSX.utils.json_to_sheet(exampleData, { header: BANK_SOAL_EXCEL_HEADERS });
@@ -355,15 +399,81 @@ function normalizeJenisSoal(rawJenis) {
     const cleaned = String(rawJenis)
         .trim()
         .toLowerCase()
-        .replace(/[\s\-]+/g, '_');
+        .replace(/[\s\-\/]+/g, '_');
 
     if (cleaned === 'pilihan_ganda_kompleks' || cleaned === 'pg_kompleks' || cleaned === 'pgk') {
         return 'pilihan_ganda_kompleks';
+    }
+    if (cleaned === 'benar_salah' || cleaned === 'benar_atau_salah' || cleaned === 'bs' || cleaned === 'b_s' || cleaned === 'true_false' || cleaned === 'tf') {
+        return 'benar_salah';
+    }
+    if (
+        cleaned === 'menjodohkan' ||
+        cleaned === 'mencocokkan' ||
+        cleaned === 'jodohkan' ||
+        cleaned === 'cocokkan' ||
+        cleaned === 'matching' ||
+        cleaned === 'pasangan' ||
+        cleaned === 'memasangkan'
+    ) {
+        return 'menjodohkan';
     }
     if (cleaned === 'esai' || cleaned === 'essay' || cleaned === 'uraian') {
         return 'esai';
     }
     return 'pilihan_ganda';
+}
+
+function normalizeBenarSalahKey(raw) {
+    const val = String(raw ?? '').trim().toLowerCase();
+    if (['benar', 'b', 'true', 't', 'ya', 'yes', '1'].includes(val)) return 'Benar';
+    if (['salah', 's', 'false', 'f', 'tidak', 'no', '0'].includes(val)) return 'Salah';
+    return null;
+}
+
+function parseMenjodohkanFromExcel(opsiList, rawKunci) {
+    const kiri = [];
+    const kanan = [];
+    const kunciMap = {};
+    const seenKiri = new Set();
+    let hasDuplicateKiri = false;
+
+    const rawEntries = opsiList.length > 0
+        ? opsiList
+        : String(rawKunci || '')
+            .split(/[\r\n;]+/)
+            .map((s) => s.trim())
+            .filter(Boolean);
+
+    rawEntries.forEach((entry) => {
+        const str = String(entry || '').trim();
+        if (!str) return;
+        const pairMatch = str.match(/^(.+?)\s*(?:=>|->|\|)\s*(.+)$/);
+        if (pairMatch) {
+            const left = pairMatch[1].trim();
+            const right = pairMatch[2].trim();
+            if (left && right) {
+                if (seenKiri.has(left)) {
+                    hasDuplicateKiri = true;
+                } else {
+                    seenKiri.add(left);
+                    kiri.push(left);
+                }
+                if (!kanan.includes(right)) kanan.push(right);
+                kunciMap[left] = right;
+            }
+            return;
+        }
+        const distractorMatch = str.match(/^(?:=>|->|\|)\s*(.+)$/);
+        if (distractorMatch) {
+            const right = distractorMatch[1].trim();
+            if (right && !kanan.includes(right)) {
+                kanan.push(right);
+            }
+        }
+    });
+
+    return { kiri, kanan, kunciMap, hasDuplicateKiri };
 }
 
 function normalizeLevelKognitif(rawLevel) {
@@ -463,14 +573,14 @@ export function parseBankSoalExcelRows(dataRows, mapelList = [], options = {}) {
             return;
         }
 
-        const kunciJawaban = getRowField(normalizedRow, ['kunci jawaban', 'kunci_jawaban', 'kunci']);
-        if (kunciJawaban === undefined || String(kunciJawaban).trim() === '') {
+        const rawJenis = getRowField(normalizedRow, ['jenis soal', 'jenis_soal', 'tipe soal']);
+        const jenisSoal = normalizeJenisSoal(rawJenis);
+
+        const rawKunciJawaban = getRowField(normalizedRow, ['kunci jawaban', 'kunci_jawaban', 'kunci']);
+        if (jenisSoal !== 'menjodohkan' && (rawKunciJawaban === undefined || String(rawKunciJawaban).trim() === '')) {
             skippedRows.push(`Baris ${excelRow}: Kolom 'Kunci Jawaban' kosong.`);
             return;
         }
-
-        const rawJenis = getRowField(normalizedRow, ['jenis soal', 'jenis_soal', 'tipe soal']);
-        const jenisSoal = normalizeJenisSoal(rawJenis);
 
         const rawTopik = getRowField(normalizedRow, ['topik materi', 'topik_materi', 'topik', 'materi']);
         const topikMateri = rawTopik !== undefined ? String(rawTopik).trim() : 'Umum';
@@ -508,6 +618,34 @@ export function parseBankSoalExcelRows(dataRows, mapelList = [], options = {}) {
         if (opsiC !== undefined) opsi.push(String(opsiC).trim());
         if (opsiD !== undefined) opsi.push(String(opsiD).trim());
         if (opsiE !== undefined) opsi.push(String(opsiE).trim());
+
+        let finalOpsiJawaban = opsi;
+        let finalKunciJawaban = rawKunciJawaban !== undefined ? String(rawKunciJawaban).trim() : '';
+
+        if (jenisSoal === 'benar_salah') {
+            const normalizedBs = normalizeBenarSalahKey(rawKunciJawaban);
+            if (!normalizedBs) {
+                skippedRows.push(`Baris ${excelRow}: Kunci Jawaban soal Benar Salah harus 'Benar' atau 'Salah' (ditemukan '${rawKunciJawaban}').`);
+                return;
+            }
+            finalOpsiJawaban = ['Benar', 'Salah'];
+            finalKunciJawaban = normalizedBs;
+        } else if (jenisSoal === 'menjodohkan') {
+            const parsedMatch = parseMenjodohkanFromExcel(opsi, rawKunciJawaban);
+            if (parsedMatch.hasDuplicateKiri) {
+                skippedRows.push(`Baris ${excelRow}: Pernyataan sisi kiri pada soal Mencocokkan tidak boleh duplikat.`);
+                return;
+            }
+            if (parsedMatch.kiri.length < 2) {
+                skippedRows.push(`Baris ${excelRow}: Soal Mencocokkan membutuhkan minimal 2 pasangan dengan format 'Kiri => Kanan' pada Opsi A–E (atau Kunci Jawaban).`);
+                return;
+            }
+            finalOpsiJawaban = {
+                kiri: parsedMatch.kiri,
+                kanan: parsedMatch.kanan,
+            };
+            finalKunciJawaban = JSON.stringify(parsedMatch.kunciMap);
+        }
 
         const rawKeywords = getRowField(normalizedRow, [
             'kata kunci penilaian ai',
@@ -585,11 +723,11 @@ export function parseBankSoalExcelRows(dataRows, mapelList = [], options = {}) {
         mapelGroup[resolvedId].push({
             isi_soal: String(isiSoal).trim(),
             jenis_soal: jenisSoal,
-            kunci_jawaban: String(kunciJawaban).trim(),
+            kunci_jawaban: finalKunciJawaban,
             topik_materi: topikMateri,
             paket_soal: paketSoal,
             level_kognitif: levelKognitif,
-            opsi_jawaban: opsi,
+            opsi_jawaban: finalOpsiJawaban,
             gambar_soal_base64: embeddedImg?.dataUrl || null,
             keywords,
             rule_weight: parseDecimal(rawRuleWeight, 0),

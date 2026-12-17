@@ -149,8 +149,22 @@ describe('Guru Bank Soal & Jadwal CBT Pages', () => {
 
         expect(screen.getByText('Buat Jadwal Asesmen (CBT)')).toBeInTheDocument();
 
+        // Uji pemilihan Kelas & Jenis Asesmen menggunakan dropdown kustom FormSelect
+        const kelasSelect = screen.getByRole('combobox', { name: /Kelas/i });
+        await userEvent.click(kelasSelect);
+        await userEvent.click(screen.getByRole('option', { name: /Kelas 10A/i }));
+        expect(kelasSelect).toHaveTextContent('Kelas 10A');
+
+        const jenisAsesmenSelect = screen.getByRole('combobox', { name: /Jenis Asesmen/i });
+        await userEvent.click(jenisAsesmenSelect);
+        expect(screen.getByText(/Pemetaan kemampuan awal siswa sebelum materi dimulai/i)).toBeInTheDocument();
+        await userEvent.click(screen.getByRole('option', { name: /Pretest/i }));
+        expect(jenisAsesmenSelect).toHaveTextContent('Pretest');
+
+        // Pilih Mata Pelajaran dan pastikan bank soal bersama dimuat
         const mapelSelect = screen.getByRole('combobox', { name: /Mata Pelajaran/i });
-        await userEvent.selectOptions(mapelSelect, '1');
+        await userEvent.click(mapelSelect);
+        await userEvent.click(screen.getByRole('option', { name: /Matematika \(X\)/i }));
 
         await waitFor(() => {
             expect(apiFetch).toHaveBeenCalledWith('/api/guru/bank-soal-shared/1', mockSession);

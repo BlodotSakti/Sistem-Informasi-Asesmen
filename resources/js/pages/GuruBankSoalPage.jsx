@@ -2,6 +2,7 @@ import React, { useState, useMemo, useRef } from 'react';
 import DashboardLayout from '../components/layout/DashboardLayout';
 import StatCard from '../components/ui/StatCard';
 import FilterSelect from '../components/ui/FilterSelect';
+import FormSelect from '../components/ui/FormSelect';
 import { apiFetch, getMediaUrl } from '../lib/api';
 import useGuruWorkspace from '../hooks/useGuruWorkspace';
 import { guruNavigation } from './guru/guruNavigation';
@@ -9,6 +10,17 @@ import * as XLSX from 'xlsx';
 import { ConfirmModal } from '../components/ui/ConfirmModal';
 import ImageLightboxModal from '../components/ui/ImageLightboxModal';
 import { downloadBankSoalTemplateExcel, parseBankSoalExcelRows, extractImagesByRowFromXlsxBinary } from '../lib/bankSoalExcel';
+import { BenarSalahEditor, MenjodohkanEditor } from '../components/ui/SoalJenisEditor';
+import {
+    JENIS_SOAL_OPTIONS,
+    BLOOM_LEVEL_OPTIONS,
+    AUDIO_PLAY_LIMIT_OPTIONS,
+    formatJenisSoalLabel,
+    getJenisSoalBadgeClass,
+    parseMenjodohkanOpsi,
+    parseMenjodohkanMap,
+    formatKunciOrJawaban,
+} from '../lib/soalHelpers';
 
 const BLOOM_OPTIONS = ['C1', 'C2', 'C3', 'C4', 'C5', 'C6'];
 
@@ -24,6 +36,8 @@ export default function GuruBankSoalPage({ session, onLogout }) {
         opsi_jawaban: ['', '', '', ''],
         kunci_jawaban: '',
         kunci_jawaban_kompleks: [],
+        pasangan_menjodohkan: [{ kiri: '', kanan: '' }, { kiri: '', kanan: '' }, { kiri: '', kanan: '' }],
+        pengecoh_menjodohkan: [],
         topik_materi: '',
         paket_soal: '',
         level_kognitif: '',
@@ -123,13 +137,28 @@ export default function GuruBankSoalPage({ session, onLogout }) {
 
     const openEditBankSoal = (item) => {
         setEditingBankSoalId(item.id_soal);
+        let parsedPairs = [{ kiri: '', kanan: '' }, { kiri: '', kanan: '' }, { kiri: '', kanan: '' }];
+        let parsedDistractors = [];
+        if (item.jenis_soal === 'menjodohkan') {
+            const { kiri, kanan } = parseMenjodohkanOpsi(item.opsi_jawaban);
+            const kunciMap = parseMenjodohkanMap(item.kunci_jawaban);
+            const keys = kiri.length > 0 ? kiri : Object.keys(kunciMap);
+            if (keys.length > 0) {
+                parsedPairs = keys.map((k) => ({ kiri: k, kanan: kunciMap[k] || '' }));
+            }
+            const usedRight = new Set(parsedPairs.map((p) => p.kanan).filter(Boolean));
+            parsedDistractors = kanan.filter((r) => !usedRight.has(r));
+        }
+
         setBankForm({
             id_mapel: String(item.id_mapel || ''),
             isi_soal: item.isi_soal || '',
             jenis_soal: item.jenis_soal || 'pilihan_ganda',
-            opsi_jawaban: item.opsi_jawaban || ['', '', '', ''],
-            kunci_jawaban: item.jenis_soal !== 'pilihan_ganda_kompleks' ? item.kunci_jawaban : '',
+            opsi_jawaban: Array.isArray(item.opsi_jawaban) ? item.opsi_jawaban : ['', '', '', ''],
+            kunci_jawaban: (item.jenis_soal !== 'pilihan_ganda_kompleks' && item.jenis_soal !== 'menjodohkan') ? (item.kunci_jawaban || '') : '',
             kunci_jawaban_kompleks: item.jenis_soal === 'pilihan_ganda_kompleks' ? (function() { try { return JSON.parse(item.kunci_jawaban); } catch { return []; } })() : [],
+            pasangan_menjodohkan: parsedPairs,
+            pengecoh_menjodohkan: parsedDistractors,
             topik_materi: item.topik_materi || '',
             paket_soal: item.paket_soal || '',
             level_kognitif: item.level_kognitif || '',
@@ -175,6 +204,8 @@ export default function GuruBankSoalPage({ session, onLogout }) {
             opsi_jawaban: ['', '', '', ''],
             kunci_jawaban: '',
             kunci_jawaban_kompleks: [],
+            pasangan_menjodohkan: [{ kiri: '', kanan: '' }, { kiri: '', kanan: '' }, { kiri: '', kanan: '' }],
+            pengecoh_menjodohkan: [],
             topik_materi: '',
             paket_soal: '',
             level_kognitif: '',
@@ -278,8 +309,8 @@ export default function GuruBankSoalPage({ session, onLogout }) {
         event.preventDefault();
 
         try {
-            if (!bankForm.topik_materi.trim() || !bankForm.level_kognitif) {
-                showSuccessPopup('Validasi Gagal', 'Topik materi dan level kognitif Bloom wajib diisi sebelum menyimpan soal.');
+            if (!bankForm.id_mapel || !bankForm.topik_materi.trim() || !bankForm.level_kognitif) {
+                showSuccessPopup('Validasi Gagal', 'Mata pelajaran, topik materi, dan level kognitif Bloom wajib diisi sebelum menyimpan soal.', 'error');
                 return;
             }
 
@@ -307,6 +338,45 @@ export default function GuruBankSoalPage({ session, onLogout }) {
                 bankForm.kunci_jawaban_kompleks.forEach(kunci => {
                     formData.append('kunci_jawaban[]', kunci);
                 });
+            } else if (bankForm.jenis_soal === 'benar_salah') {
+                if (bankForm.kunci_jawaban !== 'Benar' && bankForm.kunci_jawaban !== 'Salah') {
+                    showSuccessPopup('Validasi Gagal', 'Pilih kunci jawaban Benar atau Salah terlebih dahulu.', 'error');
+                    return;
+                }
+                formData.append('opsi_jawaban[0]', 'Benar');
+                formData.append('opsi_jawaban[1]', 'Salah');
+                formData.append('kunci_jawaban', bankForm.kunci_jawaban);
+            } else if (bankForm.jenis_soal === 'menjodohkan') {
+                const rawPairs = (bankForm.pasangan_menjodohkan || []).map((p) => ({
+                    kiri: String(p?.kiri || '').trim(),
+                    kanan: String(p?.kanan || '').trim(),
+                }));
+                const hasHalfFilled = rawPairs.some((p) => (p.kiri && !p.kanan) || (!p.kiri && p.kanan));
+                if (hasHalfFilled) {
+                    showSuccessPopup('Validasi Gagal', 'Lengkapi kedua sisi (kiri & kanan) pada setiap pasangan yang diisi.', 'error');
+                    return;
+                }
+                const validPairs = rawPairs.filter((p) => p.kiri && p.kanan);
+                if (validPairs.length < 2) {
+                    showSuccessPopup('Validasi Gagal', 'Minimal 2 pasangan pernyataan kiri & kanan diperlukan untuk soal mencocokkan.', 'error');
+                    return;
+                }
+                const kiriList = validPairs.map((p) => p.kiri);
+                if (new Set(kiriList).size !== kiriList.length) {
+                    showSuccessPopup('Validasi Gagal', 'Pernyataan sisi kiri pada soal mencocokkan tidak boleh duplikat.', 'error');
+                    return;
+                }
+                const kananSet = new Set(validPairs.map((p) => p.kanan));
+                (bankForm.pengecoh_menjodohkan || [])
+                    .map((d) => String(d || '').trim())
+                    .filter(Boolean)
+                    .forEach((d) => kananSet.add(d));
+                const kunciMap = {};
+                validPairs.forEach((p) => {
+                    kunciMap[p.kiri] = p.kanan;
+                });
+                formData.append('opsi_jawaban', JSON.stringify({ kiri: kiriList, kanan: Array.from(kananSet) }));
+                formData.append('kunci_jawaban', JSON.stringify(kunciMap));
             } else {
                 formData.append('kunci_jawaban', bankForm.kunci_jawaban);
             }
@@ -502,7 +572,7 @@ export default function GuruBankSoalPage({ session, onLogout }) {
                     ref={formRef}
                     id="guru-bank-soal-form"
                     onSubmit={submitBankSoal}
-                    className="rounded-2xl sm:rounded-3xl border border-border bg-white p-4 sm:p-6 shadow-sm overflow-hidden scroll-mt-24 sm:scroll-mt-28"
+                    className="rounded-2xl sm:rounded-3xl border border-border bg-white p-4 sm:p-6 shadow-sm overflow-visible scroll-mt-24 sm:scroll-mt-28"
                 >
                     <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border pb-4">
                         <div>
@@ -518,34 +588,53 @@ export default function GuruBankSoalPage({ session, onLogout }) {
                         )}
                     </div>
                     <div className="mt-6 grid grid-cols-1 gap-4 md:grid-cols-2">
-                        <label className="min-w-0 space-y-2 text-sm font-medium text-slate-700">
-                            <span>Mata Pelajaran</span>
-                            <select required value={bankForm.id_mapel} onChange={(event) => setBankForm((current) => ({ ...current, id_mapel: event.target.value }))} className="w-full min-w-0 rounded-2xl border border-slate-300 bg-white px-4 py-3 outline-none transition focus:border-slate-900">
-                                <option value="">Pilih mapel</option>
-                                {(workspace.mapel_options || []).map((item) => (
-                                    <option key={item.id_mapel} value={item.id_mapel}>{item.nama_lengkap || item.nama_mapel}</option>
-                                ))}
-                            </select>
-                        </label>
-                        <label className="min-w-0 space-y-2 text-sm font-medium text-slate-700">
-                            <span>Jenis Soal</span>
-                            <select required value={bankForm.jenis_soal} onChange={(event) => setBankForm((current) => ({ ...current, jenis_soal: event.target.value }))} className="w-full min-w-0 rounded-2xl border border-slate-300 bg-white px-4 py-3 outline-none transition focus:border-slate-900">
-                                <option value="pilihan_ganda">Pilihan Ganda</option>
-                                <option value="pilihan_ganda_kompleks">Pilihan Ganda Kompleks</option>
-                                <option value="esai">Esai</option>
-                            </select>
-                        </label>
+                        <FormSelect
+                            label="Mata Pelajaran"
+                            required
+                            value={bankForm.id_mapel}
+                            onChange={(nextVal) => setBankForm((current) => ({ ...current, id_mapel: nextVal }))}
+                            options={(workspace.mapel_options || []).map((item) => ({
+                                value: String(item.id_mapel),
+                                label: item.nama_lengkap || item.nama_mapel,
+                                icon: '📚',
+                            }))}
+                            placeholder="Pilih mata pelajaran..."
+                            searchPlaceholder="Cari mata pelajaran..."
+                            emptyMessage="Mata pelajaran tidak ditemukan."
+                        />
+                        <FormSelect
+                            label="Jenis Soal"
+                            required
+                            value={bankForm.jenis_soal}
+                            onChange={(nextJenis) => {
+                                setBankForm((current) => ({
+                                    ...current,
+                                    jenis_soal: nextJenis,
+                                    kunci_jawaban: nextJenis === 'benar_salah'
+                                        ? (current.kunci_jawaban === 'Benar' || current.kunci_jawaban === 'Salah' ? current.kunci_jawaban : 'Benar')
+                                        : current.jenis_soal === 'benar_salah' ? '' : current.kunci_jawaban,
+                                    pasangan_menjodohkan: nextJenis === 'menjodohkan' && (!Array.isArray(current.pasangan_menjodohkan) || current.pasangan_menjodohkan.length < 2)
+                                        ? [{ kiri: '', kanan: '' }, { kiri: '', kanan: '' }, { kiri: '', kanan: '' }]
+                                        : current.pasangan_menjodohkan,
+                                }));
+                            }}
+                            options={JENIS_SOAL_OPTIONS}
+                            placeholder="Pilih jenis soal..."
+                            searchable={false}
+                        />
                         <label className="min-w-0 space-y-2 text-sm font-medium text-slate-700">
                             <span>Topik Materi</span>
                             <input required value={bankForm.topik_materi} onChange={(event) => setBankForm((current) => ({ ...current, topik_materi: event.target.value }))} className="w-full min-w-0 rounded-2xl border border-slate-300 bg-white px-4 py-3 outline-none transition focus:border-slate-900" placeholder="Contoh: Sistem Persamaan Linear" />
                         </label>
-                        <label className="min-w-0 space-y-2 text-sm font-medium text-slate-700">
-                            <span>Level Kognitif Bloom</span>
-                            <select required value={bankForm.level_kognitif} onChange={(event) => setBankForm((current) => ({ ...current, level_kognitif: event.target.value }))} className="w-full min-w-0 rounded-2xl border border-slate-300 bg-white px-4 py-3 outline-none transition focus:border-slate-900">
-                                <option value="">Pilih level Bloom</option>
-                                {BLOOM_OPTIONS.map((item) => <option key={item} value={item}>{item}</option>)}
-                            </select>
-                        </label>
+                        <FormSelect
+                            label="Level Kognitif Bloom"
+                            required
+                            value={bankForm.level_kognitif}
+                            onChange={(nextLevel) => setBankForm((current) => ({ ...current, level_kognitif: nextLevel }))}
+                            options={BLOOM_LEVEL_OPTIONS}
+                            placeholder="Pilih level kognitif (C1–C6)..."
+                            searchable={false}
+                        />
                         <div className="min-w-0 space-y-2 text-sm font-medium text-slate-700 md:col-span-2">
                             <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-1">
                                 <label htmlFor="guru-input-paket-soal" className="font-semibold text-slate-800">
@@ -725,20 +814,16 @@ export default function GuruBankSoalPage({ session, onLogout }) {
 
                                     {bankForm.audio_soal_url && !bankForm.hapus_audio && (
                                         <div className="pt-1">
-                                            <label className="block space-y-1 text-xs font-semibold text-slate-700">
-                                                <span>Batas Pemutaran Ulang Audio oleh Siswa (Standar Listening)</span>
-                                                <select
-                                                    value={bankForm.batas_putar_audio ?? ''}
-                                                    onChange={(e) => setBankForm(curr => ({ ...curr, batas_putar_audio: e.target.value }))}
-                                                    className="w-full min-w-0 rounded-xl border border-slate-300 bg-white px-3 py-2 text-xs sm:text-sm font-medium text-slate-800 outline-none transition focus:border-indigo-600"
-                                                >
-                                                    <option value="">Tanpa Batas (Bebas Putar Ulang)</option>
-                                                    <option value="1">1 Kali Putar (Standar TOEFL Ketat)</option>
-                                                    <option value="2">2 Kali Putar (Standar Ujian Sekolah)</option>
-                                                    <option value="3">3 Kali Putar</option>
-                                                    <option value="5">5 Kali Putar</option>
-                                                </select>
-                                            </label>
+                                            <FormSelect
+                                                label="Batas Pemutaran Ulang Audio oleh Siswa (Standar Listening)"
+                                                size="sm"
+                                                tone="indigo"
+                                                searchable={false}
+                                                value={bankForm.batas_putar_audio ?? ''}
+                                                onChange={(nextVal) => setBankForm(curr => ({ ...curr, batas_putar_audio: nextVal }))}
+                                                options={AUDIO_PLAY_LIMIT_OPTIONS}
+                                                placeholder="Pilih batas pemutaran audio..."
+                                            />
                                         </div>
                                     )}
                                 </div>
@@ -760,22 +845,41 @@ export default function GuruBankSoalPage({ session, onLogout }) {
                                 <button type="button" onClick={() => setBankForm(curr => ({ ...curr, opsi_jawaban: [...curr.opsi_jawaban, ''] }))} className="mt-2 text-sm text-primary font-semibold hover:text-primary/85">+ Tambah Opsi Jawaban</button>
                             </div>
                         ) : null}
-                        <label className="min-w-0 space-y-2 text-sm font-medium text-slate-700 md:col-span-2">
-                            <span>Kunci Jawaban</span>
-                            {bankForm.jenis_soal === 'pilihan_ganda_kompleks' ? (
-                                <div className="flex flex-wrap gap-4 pt-2">
-                                    {bankForm.opsi_jawaban.filter(Boolean).map((opsi, idx) => (
-                                        <label key={idx} className="flex items-center gap-2 cursor-pointer">
-                                            <input type="checkbox" value={opsi} checked={bankForm.kunci_jawaban_kompleks.includes(opsi)} onChange={(e) => { const checked = e.target.checked; const val = e.target.value; setBankForm(curr => { const next = new Set(curr.kunci_jawaban_kompleks); if (checked) next.add(val); else next.delete(val); return { ...curr, kunci_jawaban_kompleks: Array.from(next) }; }); }} className="h-4 w-4 rounded border-slate-300 text-slate-900 focus:ring-slate-900" />
-                                            <span className="text-sm font-normal text-slate-700 break-words">{opsi}</span>
-                                        </label>
-                                    ))}
-                                    {bankForm.opsi_jawaban.filter(Boolean).length === 0 && <span className="text-xs text-slate-400">Isi opsi jawaban terlebih dahulu.</span>}
-                                </div>
-                            ) : (
-                                <input required value={bankForm.kunci_jawaban} onChange={(event) => setBankForm((current) => ({ ...current, kunci_jawaban: event.target.value }))} className="w-full min-w-0 rounded-2xl border border-slate-300 bg-white px-4 py-3 outline-none transition focus:border-slate-900" placeholder={bankForm.jenis_soal === 'esai' ? 'Panduan jawaban esai' : 'Harus sama dengan salah satu opsi'} />
-                            )}
-                        </label>
+                        {bankForm.jenis_soal === 'menjodohkan' ? (
+                            <div className="min-w-0 md:col-span-2">
+                                <MenjodohkanEditor
+                                    pairs={bankForm.pasangan_menjodohkan || []}
+                                    distractors={bankForm.pengecoh_menjodohkan || []}
+                                    onChangePairs={(nextPairs) => setBankForm((current) => ({ ...current, pasangan_menjodohkan: nextPairs }))}
+                                    onChangeDistractors={(nextDist) => setBankForm((current) => ({ ...current, pengecoh_menjodohkan: nextDist }))}
+                                />
+                            </div>
+                        ) : bankForm.jenis_soal === 'benar_salah' ? (
+                            <div className="min-w-0 space-y-2 text-sm font-medium text-slate-700 md:col-span-2">
+                                <span>Kunci Jawaban (Benar / Salah)</span>
+                                <BenarSalahEditor
+                                    value={bankForm.kunci_jawaban}
+                                    onChange={(val) => setBankForm((current) => ({ ...current, kunci_jawaban: val }))}
+                                />
+                            </div>
+                        ) : (
+                            <label className="min-w-0 space-y-2 text-sm font-medium text-slate-700 md:col-span-2">
+                                <span>Kunci Jawaban</span>
+                                {bankForm.jenis_soal === 'pilihan_ganda_kompleks' ? (
+                                    <div className="flex flex-wrap gap-4 pt-2">
+                                        {bankForm.opsi_jawaban.filter(Boolean).map((opsi, idx) => (
+                                            <label key={idx} className="flex items-center gap-2 cursor-pointer">
+                                                <input type="checkbox" value={opsi} checked={bankForm.kunci_jawaban_kompleks.includes(opsi)} onChange={(e) => { const checked = e.target.checked; const val = e.target.value; setBankForm(curr => { const next = new Set(curr.kunci_jawaban_kompleks); if (checked) next.add(val); else next.delete(val); return { ...curr, kunci_jawaban_kompleks: Array.from(next) }; }); }} className="h-4 w-4 rounded border-slate-300 text-slate-900 focus:ring-slate-900" />
+                                                <span className="text-sm font-normal text-slate-700 break-words">{opsi}</span>
+                                            </label>
+                                        ))}
+                                        {bankForm.opsi_jawaban.filter(Boolean).length === 0 && <span className="text-xs text-slate-400">Isi opsi jawaban terlebih dahulu.</span>}
+                                    </div>
+                                ) : (
+                                    <input required value={bankForm.kunci_jawaban} onChange={(event) => setBankForm((current) => ({ ...current, kunci_jawaban: event.target.value }))} className="w-full min-w-0 rounded-2xl border border-slate-300 bg-white px-4 py-3 outline-none transition focus:border-slate-900" placeholder={bankForm.jenis_soal === 'esai' ? 'Panduan jawaban esai' : 'Harus sama dengan salah satu opsi'} />
+                                )}
+                            </label>
+                        )}
                         {bankForm.jenis_soal === 'esai' && (
                             <>
                                 <label className="min-w-0 space-y-2 text-sm font-medium text-slate-700 md:col-span-2">
@@ -883,9 +987,11 @@ export default function GuruBankSoalPage({ session, onLogout }) {
                                 </p>
                                 <ul className="list-disc pl-5 space-y-1 leading-relaxed text-slate-600">
                                     <li><strong>Format File:</strong> Gunakan file berformat <code>.xlsx</code> (disarankan menggunakan template resmi dari tombol <strong>Unduh Template</strong>).</li>
-                                    <li><strong>Kolom Wajib:</strong> <code>Mata Pelajaran</code> (harus sesuai dengan mapel yang Anda ampu, misal: <em>Informatika (XI)</em>), <code>Isi Soal</code>, <code>Jenis Soal</code> (<em>Pilihan Ganda</em>, <em>Pilihan Ganda Kompleks</em>, atau <em>Esai</em>), <code>Kunci Jawaban</code>, dan <code>Level Kognitif Bloom</code> (<em>C1–C6</em>).</li>
+                                    <li><strong>Kolom Wajib:</strong> <code>Mata Pelajaran</code> (harus sesuai dengan mapel yang Anda ampu, misal: <em>Informatika (XI)</em>), <code>Isi Soal</code>, <code>Jenis Soal</code> (<em>Pilihan Ganda</em>, <em>Pilihan Ganda Kompleks</em>, <em>Benar Salah</em>, <em>Mencocokkan</em>, atau <em>Esai</em>), <code>Kunci Jawaban</code> (boleh kosong khusus <em>Mencocokkan</em>), dan <code>Level Kognitif Bloom</code> (<em>C1–C6</em>).</li>
                                     <li><strong>Paket Soal (Opsional):</strong> Anda dapat mengisi kolom <code>Paket Soal (Opsional)</code> di Excel (misal: <em>Paket A</em>, <em>Paket B</em>) atau menetapkan nama paket secara langsung pada kolom input di samping sebelum mengklik <strong>Pilih &amp; Import Excel</strong>.</li>
-                                    <li><strong>Aturan Opsi & Kunci:</strong> Untuk <em>Pilihan Ganda</em> & <em>Pilihan Ganda Kompleks</em>, isi minimal 2 opsi (<code>Opsi A</code> s/d <code>Opsi E</code>) dan pastikan teks <code>Kunci Jawaban</code> sama persis dengan salah satu opsi (pisahkan dengan koma <code>,</code> jika jawaban benar lebih dari satu pada Pilihan Ganda Kompleks).</li>
+                                    <li><strong>Pilihan Ganda &amp; PG Kompleks:</strong> Isi minimal 2 opsi (<code>Opsi A</code> s/d <code>Opsi E</code>) dan pastikan teks <code>Kunci Jawaban</code> sama persis dengan opsi (pisahkan dengan koma <code>,</code> jika lebih dari satu jawaban benar pada PG Kompleks).</li>
+                                    <li><strong>Soal Benar Salah (Tunggal):</strong> Isi kolom <code>Jenis Soal</code> dengan <em>Benar Salah</em>, kosongkan <code>Opsi A–E</code>, dan isi kolom <code>Kunci Jawaban</code> dengan <code>Benar</code> atau <code>Salah</code>.</li>
+                                    <li><strong>Soal Mencocokkan:</strong> Isi kolom <code>Jenis Soal</code> dengan <em>Mencocokkan</em> (atau <em>Menjodohkan</em>), lalu tulis minimal 2 pasangan pada <code>Opsi A</code> s/d <code>Opsi E</code> dengan format <code>Kiri =&gt; Kanan</code> (contoh: <code>CPU =&gt; Pusat pemrosesan data</code>). Kolom <code>Kunci Jawaban</code> boleh dikosongkan karena otomatis terbentuk dari pasangan tersebut. Untuk pengecoh kanan tanpa pasangan kiri, tulis <code>=&gt; Teks Pengecoh</code>.</li>
                                     <li><strong>Cara Menyisipkan Gambar Pendukung (Opsional):</strong> Pada kolom <code>Gambar Pendukung (Opsional)</code> di baris soal yang diinginkan, klik menu <strong>Insert &rarr; Pictures</strong> di Excel (bisa menggunakan <em>Place in Cell</em> maupun <em>Place over Cells</em> pada baris tersebut). Format gambar yang didukung: <strong>JPG, JPEG, PNG</strong> (maksimal <strong>2 MB</strong> per gambar).</li>
                                 </ul>
                             </div>
@@ -985,7 +1091,7 @@ export default function GuruBankSoalPage({ session, onLogout }) {
                     </div>
                 )}
 
-                <div className="overflow-hidden rounded-3xl border border-border bg-white">
+                <div className="overflow-visible rounded-3xl border border-border bg-white">
                     <div className="border-b border-border px-5 py-4">
                         <h4 className="text-lg font-semibold text-slate-900">Data Bank Soal</h4>
                         <p className="text-sm text-slate-500 mt-1">Daftar soal yang telah Anda buat atau unggah. Pastikan topik dan level Bloom terisi.</p>
@@ -1034,9 +1140,7 @@ export default function GuruBankSoalPage({ session, onLogout }) {
                                     onChange={setBankFilterJenis}
                                     options={[
                                         { value: '', label: 'Semua Jenis' },
-                                        { value: 'pilihan_ganda', label: 'Pilihan Ganda' },
-                                        { value: 'pilihan_ganda_kompleks', label: 'Pilihan Ganda Kompleks' },
-                                        { value: 'esai', label: 'Esai' },
+                                        ...JENIS_SOAL_OPTIONS,
                                     ]}
                                     placeholder="Semua Jenis"
                                     icon="❓"
@@ -1056,7 +1160,7 @@ export default function GuruBankSoalPage({ session, onLogout }) {
                                     onChange={setBankFilterLevel}
                                     options={[
                                         { value: '', label: 'Semua Level' },
-                                        ...BLOOM_OPTIONS.map(opt => ({ value: opt, label: opt }))
+                                        ...BLOOM_LEVEL_OPTIONS.map(opt => ({ value: opt.value, label: opt.label }))
                                     ]}
                                     placeholder="Semua Level"
                                     icon="🧠"
@@ -1152,9 +1256,13 @@ export default function GuruBankSoalPage({ session, onLogout }) {
                                                             {item.level_kognitif}
                                                         </span>
                                                     </td>
-                                                    <td className="px-5 py-4 text-slate-600 whitespace-nowrap">{item.jenis_soal.replace(/_/g, ' ')}</td>
+                                                    <td className="px-5 py-4 text-slate-600 whitespace-nowrap">
+                                                        <span className={`inline-flex items-center px-2.5 py-1 rounded-md border text-[11px] font-semibold ${getJenisSoalBadgeClass(item.jenis_soal)}`}>
+                                                            {formatJenisSoalLabel(item.jenis_soal)}
+                                                        </span>
+                                                    </td>
                                                     <td className="px-5 py-4 text-slate-700 font-medium min-w-[200px]">
-                                                        {item.jenis_soal === 'pilihan_ganda_kompleks' && item.kunci_jawaban ? (() => { try { return JSON.parse(item.kunci_jawaban).join(', '); } catch { return item.kunci_jawaban; } })() : item.kunci_jawaban}
+                                                        {formatKunciOrJawaban(item.jenis_soal, item.kunci_jawaban)}
                                                     </td>
                                                     <td className="px-5 py-4 text-right">
                                                         <div className="flex items-center justify-end gap-2">

@@ -2,7 +2,10 @@ import React, { useState, useEffect, useCallback, useMemo, useRef } from 'react'
 import AnalisisDiagnostikCard from '../components/ui/AnalisisDiagnostikCard';
 import ImageLightboxModal from '../components/ui/ImageLightboxModal';
 import CbtAudioPlayer from '../components/ui/CbtAudioPlayer';
+import FormSelect from '../components/ui/FormSelect';
+import { MenjodohkanReviewList } from '../components/ui/SoalJenisEditor';
 import { getMediaUrl } from '../lib/api';
+import { formatJenisSoalLabel, parseMenjodohkanOpsi, parseMenjodohkanMap } from '../lib/soalHelpers';
 
 function apiBase(path) {
     return `${window.location.origin}${path}`;
@@ -31,6 +34,11 @@ export default function SiswaCbtPage({ session, onLogout, idSesi }) {
     }, [timeLeft]);
     const [resultData, setResultData] = useState(null);
     const [showSummary, setShowSummary] = useState(false);
+    const [openMatchingIndex, setOpenMatchingIndex] = useState(null);
+
+    useEffect(() => {
+        setOpenMatchingIndex(null);
+    }, [currentIndex]);
     const [showConfirmModal, setShowConfirmModal] = useState(false);
 
     const [isLockdownActive, setIsLockdownActive] = useState(false);
@@ -521,6 +529,36 @@ export default function SiswaCbtPage({ session, onLogout, idSesi }) {
         });
     };
 
+    const handleAnswerChangeMenjodohkan = (idDetail, leftItem, rightValue) => {
+        setJawaban((prev) => {
+            const currentMap = parseMenjodohkanMap(prev[idDetail]);
+            if (rightValue) {
+                currentMap[leftItem] = rightValue;
+            } else {
+                delete currentMap[leftItem];
+            }
+            const nextValue = Object.keys(currentMap).length > 0 ? JSON.stringify(currentMap) : '';
+            autoSaveAnswer(idDetail, nextValue);
+            return { ...prev, [idDetail]: nextValue };
+        });
+    };
+
+    const getSoalAnswerStatus = (soal) => {
+        const raw = jawaban[soal.id_detail];
+        if (!raw) return { answered: false, partial: false, label: 'Belum' };
+        if (soal.jenis_soal === 'menjodohkan') {
+            const { kiri } = parseMenjodohkanOpsi(soal.opsi_jawaban);
+            const map = parseMenjodohkanMap(raw);
+            const matchedCount = kiri.filter((k) => Boolean(map[k])).length;
+            if (matchedCount === 0) return { answered: false, partial: false, label: 'Belum' };
+            if (kiri.length > 0 && matchedCount < kiri.length) {
+                return { answered: true, partial: true, label: `Sebagian (${matchedCount}/${kiri.length})` };
+            }
+            return { answered: true, partial: false, label: 'Terjawab' };
+        }
+        return { answered: true, partial: false, label: 'Terjawab' };
+    };
+
     const formatTime = (seconds) => {
         const h = Math.floor(seconds / 3600);
         const m = Math.floor((seconds % 3600) / 60);
@@ -632,7 +670,14 @@ export default function SiswaCbtPage({ session, onLogout, idSesi }) {
                                         />
                                     </div>
                                 )}
-                                {item.opsi_jawaban && item.opsi_jawaban.length > 0 && (
+                                {item.jenis_soal === 'menjodohkan' ? (
+                                    <MenjodohkanReviewList
+                                        opsiJawaban={item.opsi_jawaban}
+                                        jawabanSiswa={item.jawaban_siswa}
+                                        kunciJawaban={item.kunci_jawaban}
+                                        showKunci={resultData.sesi?.tampilkan_kunci !== false}
+                                    />
+                                ) : Array.isArray(item.opsi_jawaban) && item.opsi_jawaban.length > 0 && (
                                     <div className="mt-3 grid gap-2">
                                         {item.opsi_jawaban.map((opsi, oIdx) => {
                                             let kunciArr = [item.kunci_jawaban];
@@ -682,7 +727,7 @@ export default function SiswaCbtPage({ session, onLogout, idSesi }) {
                                     </div>
                                 )}
 
-                                {(!item.opsi_jawaban || item.opsi_jawaban.length === 0) && (
+                                {item.jenis_soal !== 'menjodohkan' && (!Array.isArray(item.opsi_jawaban) || item.opsi_jawaban.length === 0) && (
                                     <div className={`mt-3 grid gap-2 text-sm ${resultData.sesi?.tampilkan_kunci !== false ? 'sm:grid-cols-2' : ''}`}>
                                         <div className="rounded-xl bg-white/80 px-4 py-2 border border-border">
                                             <span className="font-medium text-slate-500">Jawaban Anda:</span>
@@ -966,7 +1011,7 @@ export default function SiswaCbtPage({ session, onLogout, idSesi }) {
 
                         <div className="grid grid-cols-5 gap-2 sm:grid-cols-8">
                             {soalData.map((soal, idx) => {
-                                const hasAnswered = !!jawaban[soal.id_detail];
+                                const ansStatus = getSoalAnswerStatus(soal);
                                 const isActive = idx === currentIndex;
 
                                 return (
@@ -976,7 +1021,9 @@ export default function SiswaCbtPage({ session, onLogout, idSesi }) {
                                         className={`flex h-12 w-full items-center justify-center rounded-xl font-semibold transition-all ${
                                             isActive
                                                 ? 'bg-primary text-white shadow-md ring-2 ring-primary ring-offset-2'
-                                                : hasAnswered
+                                                : ansStatus.partial
+                                                ? 'bg-amber-100 text-amber-800 hover:bg-amber-200'
+                                                : ansStatus.answered
                                                 ? 'bg-emerald-100 text-emerald-700 hover:bg-emerald-200'
                                                 : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
                                         }`}
@@ -1017,17 +1064,15 @@ export default function SiswaCbtPage({ session, onLogout, idSesi }) {
                             
                             <div className="grid grid-cols-2 gap-4 sm:grid-cols-3 md:grid-cols-4 mb-10">
                                 {soalData.map((soal, idx) => {
-                                    const hasAnswered = !!jawaban[soal.id_detail];
+                                    const ansStatus = getSoalAnswerStatus(soal);
                                     return (
-                                        <div key={soal.id_detail} className={`flex items-center justify-between rounded-xl border p-4 ${hasAnswered ? 'border-emerald-200 bg-emerald-50' : 'border-rose-200 bg-rose-50'}`}>
+                                        <div key={soal.id_detail} className={`flex items-center justify-between gap-2 rounded-xl border p-4 ${ansStatus.partial ? 'border-amber-200 bg-amber-50' : ansStatus.answered ? 'border-emerald-200 bg-emerald-50' : 'border-rose-200 bg-rose-50'}`}>
                                             <span className="font-bold text-slate-700">Soal {idx + 1}</span>
-                                            {hasAnswered ? (
-                                                <span className="text-xs font-semibold text-emerald-700 bg-emerald-100 px-2 py-1 rounded-md">Terjawab</span>
-                                            ) : (
-                                                <span className="text-xs font-semibold text-rose-700 bg-rose-100 px-2 py-1 rounded-md">Belum</span>
-                                            )}
+                                            <span className={`text-xs font-semibold px-2 py-1 rounded-md ${ansStatus.partial ? 'text-amber-800 bg-amber-100' : ansStatus.answered ? 'text-emerald-700 bg-emerald-100' : 'text-rose-700 bg-rose-100'}`}>
+                                                {ansStatus.label}
+                                            </span>
                                         </div>
-                                    )
+                                    );
                                 })}
                             </div>
 
@@ -1049,10 +1094,15 @@ export default function SiswaCbtPage({ session, onLogout, idSesi }) {
                         </div>
                     ) : activeSoal ? (
                         <div className="animate-in fade-in slide-in-from-bottom-2 duration-300">
-                            <div className="mb-6 flex items-center justify-between">
-                                <h2 className="text-xl font-bold text-slate-800">
-                                    Soal No. {currentIndex + 1}
-                                </h2>
+                            <div className="mb-6 flex flex-wrap items-center justify-between gap-2">
+                                <div className="flex flex-wrap items-center gap-2">
+                                    <h2 className="text-xl font-bold text-slate-800">
+                                        Soal No. {currentIndex + 1}
+                                    </h2>
+                                    <span className="rounded-lg bg-primary/10 px-2.5 py-1 text-xs font-semibold text-primary">
+                                        {formatJenisSoalLabel(activeSoal.jenis_soal)}
+                                    </span>
+                                </div>
                                 <span className="rounded-lg bg-slate-100 px-3 py-1 text-xs font-semibold uppercase tracking-wider text-slate-500">
                                     Bobot: {activeSoal.bobot_nilai}
                                 </span>
@@ -1097,7 +1147,164 @@ export default function SiswaCbtPage({ session, onLogout, idSesi }) {
                             )}
 
                             <div className="mt-8 space-y-4">
-                                {activeSoal.jenis_soal === 'pilihan_ganda' || activeSoal.jenis_soal === 'pilihan_ganda_kompleks' ? (
+                                {activeSoal.jenis_soal === 'benar_salah' ? (
+                                    <div className="space-y-3">
+                                        <p className="text-xs sm:text-sm text-slate-500">
+                                            Tentukan apakah pernyataan di atas <strong>Benar</strong> atau <strong>Salah</strong>:
+                                        </p>
+                                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 sm:gap-4">
+                                            {['Benar', 'Salah'].map((pilihan) => {
+                                                const isSelected = jawaban[activeSoal.id_detail] === pilihan;
+                                                const isBenar = pilihan === 'Benar';
+                                                return (
+                                                    <button
+                                                        key={pilihan}
+                                                        type="button"
+                                                        onClick={() => handleAnswerChange(activeSoal.id_detail, pilihan)}
+                                                        aria-pressed={isSelected}
+                                                        className={`group flex items-center justify-between rounded-2xl border-2 p-4 sm:p-5 text-left transition-all cursor-pointer ${
+                                                            isSelected
+                                                                ? (isBenar
+                                                                    ? 'border-emerald-500 bg-emerald-50 text-emerald-900 shadow-sm ring-2 ring-emerald-500/20'
+                                                                    : 'border-rose-500 bg-rose-50 text-rose-900 shadow-sm ring-2 ring-rose-500/20')
+                                                                : 'border-border bg-white text-slate-700 hover:border-slate-300 hover:bg-slate-50'
+                                                        }`}
+                                                    >
+                                                        <div className="flex items-center gap-3.5">
+                                                            <span className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-xl text-lg font-bold transition ${
+                                                                isSelected
+                                                                    ? (isBenar ? 'bg-emerald-600 text-white' : 'bg-rose-600 text-white')
+                                                                    : (isBenar ? 'bg-emerald-100 text-emerald-700' : 'bg-rose-100 text-rose-700')
+                                                            }`}>
+                                                                {isBenar ? '✓' : '✗'}
+                                                            </span>
+                                                            <div>
+                                                                <span className="block text-base font-bold">{pilihan}</span>
+                                                                <span className="block text-xs text-slate-500">
+                                                                    {isBenar ? 'Pernyataan sesuai / tepat' : 'Pernyataan tidak sesuai / keliru'}
+                                                                </span>
+                                                            </div>
+                                                        </div>
+                                                        <span className={`h-5 w-5 shrink-0 rounded-full border-2 flex items-center justify-center ${
+                                                            isSelected
+                                                                ? (isBenar ? 'border-emerald-600 bg-emerald-600' : 'border-rose-600 bg-rose-600')
+                                                                : 'border-slate-300'
+                                                        }`}>
+                                                            {isSelected && <span className="h-2 w-2 rounded-full bg-white" />}
+                                                        </span>
+                                                    </button>
+                                                );
+                                            })}
+                                        </div>
+                                    </div>
+                                ) : activeSoal.jenis_soal === 'menjodohkan' ? (() => {
+                                    const { kiri, kanan } = parseMenjodohkanOpsi(activeSoal.opsi_jawaban);
+                                    const currentPairs = parseMenjodohkanMap(jawaban[activeSoal.id_detail]);
+                                    const matchedCount = kiri.filter((k) => Boolean(currentPairs[k])).length;
+
+                                    return (
+                                        <div className="space-y-4">
+                                            <div className="flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-amber-200 bg-amber-50/70 px-4 py-3 text-xs sm:text-sm text-amber-900">
+                                                <span>🔗 Pasangkan setiap pernyataan di sisi kiri dengan jawaban yang paling tepat di sisi kanan.</span>
+                                                <span className={`rounded-full px-2.5 py-0.5 text-xs font-bold ${
+                                                    matchedCount === kiri.length && kiri.length > 0
+                                                        ? 'bg-emerald-100 text-emerald-700'
+                                                        : 'bg-white text-amber-800 border border-amber-200'
+                                                }`}>
+                                                    Terpasangkan: {matchedCount}/{kiri.length}
+                                                </span>
+                                            </div>
+
+                                            <div className="space-y-3">
+                                                {kiri.map((leftItem, idx) => {
+                                                    const chosenRight = currentPairs[leftItem] || '';
+                                                    const isDropdownOpen = openMatchingIndex === idx;
+                                                    const matchingOptions = kanan.map((rightItem, rIdx) => {
+                                                        const usedByIndex = kiri.findIndex(
+                                                            (otherLeft) => otherLeft !== leftItem && currentPairs[otherLeft] === rightItem
+                                                        );
+                                                        const usedElsewhere = usedByIndex !== -1;
+                                                        return {
+                                                            value: rightItem,
+                                                            label: rightItem,
+                                                            badge: String.fromCharCode(65 + rIdx),
+                                                            badgeClass: usedElsewhere
+                                                                ? 'bg-amber-50 text-amber-700 border-amber-200'
+                                                                : 'bg-slate-100 text-slate-600 border-slate-200',
+                                                            rightTag: usedElsewhere ? `Dipakai #${usedByIndex + 1}` : undefined,
+                                                        };
+                                                    });
+
+                                                    return (
+                                                        <div
+                                                            key={idx}
+                                                            className={`relative rounded-2xl border p-3.5 sm:p-4 transition-all ${
+                                                                isDropdownOpen ? 'z-30' : 'z-0'
+                                                            } ${
+                                                                chosenRight
+                                                                    ? 'border-primary/35 bg-primary/[0.03] shadow-xs'
+                                                                    : 'border-slate-200/90 bg-white hover:border-slate-300'
+                                                            }`}
+                                                        >
+                                                            <div className="grid grid-cols-1 md:grid-cols-[1fr_auto_1fr] gap-2.5 md:gap-3 md:items-center">
+                                                                <div className="flex items-start gap-2.5 min-w-0">
+                                                                    <span className={`flex h-7 w-7 shrink-0 items-center justify-center rounded-lg text-xs font-bold transition-colors ${
+                                                                        chosenRight
+                                                                            ? 'bg-primary text-white shadow-xs'
+                                                                            : 'bg-slate-100 text-slate-700'
+                                                                    }`}>
+                                                                        {idx + 1}
+                                                                    </span>
+                                                                    <span className="text-sm sm:text-base font-medium text-slate-800 break-words pt-0.5 select-none">
+                                                                        {leftItem}
+                                                                    </span>
+                                                                </div>
+
+                                                                <div className="flex items-center justify-center">
+                                                                    <span className={`hidden md:inline-flex h-8 w-8 items-center justify-center rounded-full border font-bold text-sm transition-colors ${
+                                                                        chosenRight
+                                                                            ? 'bg-primary/10 border-primary/25 text-primary'
+                                                                            : 'bg-white border-slate-200 text-slate-400'
+                                                                    }`}>→</span>
+                                                                    <span className={`md:hidden inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-[11px] font-semibold ${
+                                                                        chosenRight
+                                                                            ? 'bg-primary/10 text-primary'
+                                                                            : 'bg-slate-100 text-slate-500'
+                                                                    }`}>↓ Pilih Pasangan</span>
+                                                                </div>
+
+                                                                <div className="flex items-center gap-2 min-w-0">
+                                                                    <FormSelect
+                                                                        ariaLabel={`Pasangan untuk ${leftItem}`}
+                                                                        value={chosenRight}
+                                                                        onChange={(nextVal) => handleAnswerChangeMenjodohkan(activeSoal.id_detail, leftItem, nextVal)}
+                                                                        options={matchingOptions}
+                                                                        placeholder="Pilih pasangan jawaban..."
+                                                                        searchPlaceholder="Cari jawaban pasangan..."
+                                                                        wrapSelected
+                                                                        onOpenChange={(isOpen) => setOpenMatchingIndex(isOpen ? idx : (prev) => (prev === idx ? null : prev))}
+                                                                        className="flex-1 min-w-0 !space-y-0"
+                                                                    />
+                                                                    {chosenRight && (
+                                                                        <button
+                                                                            type="button"
+                                                                            onClick={() => handleAnswerChangeMenjodohkan(activeSoal.id_detail, leftItem, '')}
+                                                                            aria-label={`Hapus pasangan untuk ${leftItem}`}
+                                                                            title="Hapus pasangan ini"
+                                                                            className="flex h-12 w-11 shrink-0 items-center justify-center rounded-2xl border border-slate-200 bg-white text-slate-400 hover:border-rose-200 hover:bg-rose-50 hover:text-rose-600 transition cursor-pointer"
+                                                                        >
+                                                                            ✕
+                                                                        </button>
+                                                                    )}
+                                                                </div>
+                                                            </div>
+                                                        </div>
+                                                    );
+                                                })}
+                                            </div>
+                                        </div>
+                                    );
+                                })() : activeSoal.jenis_soal === 'pilihan_ganda' || activeSoal.jenis_soal === 'pilihan_ganda_kompleks' ? (
                                     <div className="grid gap-3">
                                         {(activeSoal.opsi_jawaban || []).map((opsi, idx) => {
                                             const isKompleks = activeSoal.jenis_soal === 'pilihan_ganda_kompleks';
@@ -1208,7 +1415,7 @@ export default function SiswaCbtPage({ session, onLogout, idSesi }) {
 
                         <div className="grid grid-cols-5 gap-2">
                             {soalData.map((soal, idx) => {
-                                const hasAnswered = !!jawaban[soal.id_detail];
+                                const ansStatus = getSoalAnswerStatus(soal);
                                 const isActive = idx === currentIndex;
 
                                 return (
@@ -1218,7 +1425,9 @@ export default function SiswaCbtPage({ session, onLogout, idSesi }) {
                                         className={`flex h-12 w-full items-center justify-center rounded-xl font-semibold transition-all ${
                                             isActive
                                                 ? 'bg-primary text-white shadow-md ring-2 ring-primary ring-offset-2'
-                                                : hasAnswered
+                                                : ansStatus.partial
+                                                ? 'bg-amber-100 text-amber-800 hover:bg-amber-200'
+                                                : ansStatus.answered
                                                 ? 'bg-emerald-100 text-emerald-700 hover:bg-emerald-200'
                                                 : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
                                         }`}
