@@ -14,7 +14,12 @@ export default function SiswaSessionsPage({ session, onLogout }) {
     const [tokenInput, setTokenInput] = useState('');
 
     const handleStartExam = (item) => {
-        if (item.waktu_selesai && new Date() > new Date(item.waktu_selesai)) {
+        const effectiveSelesai = item.waktu_selesai_efektif || item.waktu_selesai;
+        const effectiveMulai = item.waktu_mulai_efektif || item.waktu_mulai;
+        if (effectiveSelesai && new Date() > new Date(effectiveSelesai)) {
+            return;
+        }
+        if (effectiveMulai && new Date() < new Date(effectiveMulai)) {
             return;
         }
         if (item.has_token) {
@@ -136,26 +141,54 @@ export default function SiswaSessionsPage({ session, onLogout }) {
                                 {filteredSessions.map((item, index) => {
                                     const sudahDikerjakan = !!item.sudah_dikerjakan;
                                     const bolehUlang = !!item.boleh_ulang;
-                                    const maksPercobaan = bolehUlang && item.maks_percobaan ? Number(item.maks_percobaan) : null;
+                                    const isSusulan = Boolean(item.is_susulan);
+                                    const hasRiwayatSusulan = Boolean(item.has_riwayat_susulan || item.akses_susulan?.diikuti_pada);
+                                    const maksPercobaan = item.maks_percobaan_efektif !== undefined
+                                        ? (item.maks_percobaan_efektif !== null ? Number(item.maks_percobaan_efektif) : null)
+                                        : (bolehUlang && item.maks_percobaan ? Number(item.maks_percobaan) : null);
                                     const jumlahPercobaan = Number(item.jumlah_percobaan || (sudahDikerjakan ? 1 : 0));
-                                    const batasTercapai = Boolean(item.batas_percobaan_tercapai)
-                                        || (sudahDikerjakan && !bolehUlang)
-                                        || (maksPercobaan !== null && jumlahPercobaan >= maksPercobaan);
-                                    const sisaPercobaan = maksPercobaan !== null ? Math.max(0, maksPercobaan - jumlahPercobaan) : null;
-                                    const isExpired = item.waktu_selesai && new Date() > new Date(item.waktu_selesai);
-                                    const isBelumMulai = item.waktu_mulai && new Date() < new Date(item.waktu_mulai);
-                                    const isActiveRow = !sudahDikerjakan && !isExpired && !isBelumMulai;
+                                    const batasTercapai = item.batas_percobaan_tercapai !== undefined
+                                        ? Boolean(item.batas_percobaan_tercapai)
+                                        : ((sudahDikerjakan && !bolehUlang) || (maksPercobaan !== null && jumlahPercobaan >= maksPercobaan));
+                                    const sisaPercobaan = item.sisa_percobaan !== undefined
+                                        ? item.sisa_percobaan
+                                        : (maksPercobaan !== null ? Math.max(0, maksPercobaan - jumlahPercobaan) : null);
+                                    const effectiveMulai = item.waktu_mulai_efektif || item.waktu_mulai;
+                                    const effectiveSelesai = item.waktu_selesai_efektif || item.waktu_selesai;
+                                    const isExpired = effectiveSelesai && new Date() > new Date(effectiveSelesai);
+                                    const isBelumMulai = effectiveMulai && new Date() < new Date(effectiveMulai);
+                                    const isActiveRow = !batasTercapai && !isExpired && !isBelumMulai;
                                     
                                     return (
-                                    <tr key={item.id_sesi} className={`align-top transition-colors ${isActiveRow ? 'bg-blue-50/80 hover:bg-blue-50/100' : 'hover:bg-slate-50/70'}`}>
+                                    <tr key={item.id_sesi} className={`align-top transition-colors ${isActiveRow ? (isSusulan ? 'bg-violet-50/70 hover:bg-violet-50' : 'bg-blue-50/80 hover:bg-blue-50/100') : 'hover:bg-slate-50/70'}`}>
                                         <td className="px-4 py-3 font-semibold text-slate-500 text-center">{index + 1}</td>
-                                        <td className="px-4 py-3 font-semibold text-slate-900">{item.mata_pelajaran?.nama_lengkap || item.mata_pelajaran?.nama_mapel || item.mataPelajaran?.nama_lengkap || item.mataPelajaran?.nama_mapel || '-'}</td>
+                                        <td className="px-4 py-3 font-semibold text-slate-900">
+                                            <div>{item.mata_pelajaran?.nama_lengkap || item.mata_pelajaran?.nama_mapel || item.mataPelajaran?.nama_lengkap || item.mataPelajaran?.nama_mapel || '-'}</div>
+                                            {isSusulan && (
+                                                <div className="mt-1 flex flex-col items-start gap-0.5">
+                                                    <span className="inline-flex items-center gap-1 rounded-full border border-violet-300 bg-violet-100 px-2.5 py-0.5 text-[10px] font-bold text-violet-800 whitespace-nowrap">
+                                                        📌 Akses Susulan
+                                                    </span>
+                                                    {item.akses_susulan?.catatan && (
+                                                        <span className="text-[11px] font-normal text-violet-700">{item.akses_susulan.catatan}</span>
+                                                    )}
+                                                </div>
+                                            )}
+                                            {!isSusulan && hasRiwayatSusulan && (
+                                                <span className="mt-1 inline-flex items-center gap-1 rounded-full border border-violet-200 bg-violet-50 px-2 py-0.5 text-[10px] font-bold text-violet-700 whitespace-nowrap">
+                                                    📌 Ikut Susulan
+                                                </span>
+                                            )}
+                                        </td>
                                         <td className="px-4 py-3 text-slate-600">{item.kelas?.nama_kelas || '-'}</td>
                                         <td className="px-4 py-3 text-slate-600">{item.tipe_soal || '-'} • {item.jenis_asesmen || '-'}</td>
                                         <td className="px-4 py-3 text-slate-600">{item.durasi_menit || 0} menit</td>
                                         <td className="px-4 py-3 text-slate-600">
-                                            <div className="font-medium text-slate-900">{formatDateTimeLabel(item.waktu_mulai)}</div>
-                                            {item.waktu_selesai ? <div className="mt-1 text-xs text-rose-600 font-medium">S/d: {formatDateTimeLabel(item.waktu_selesai)}</div> : null}
+                                            {isSusulan && (
+                                                <div className="mb-0.5 text-[10px] font-bold uppercase tracking-wider text-violet-700">Jadwal Susulan</div>
+                                            )}
+                                            <div className="font-medium text-slate-900">{formatDateTimeLabel(effectiveMulai)}</div>
+                                            {effectiveSelesai ? <div className="mt-1 text-xs text-rose-600 font-medium">S/d: {formatDateTimeLabel(effectiveSelesai)}</div> : null}
                                         </td>
                                         <td className="px-4 py-3">
                                             {sudahDikerjakan ? (
@@ -164,12 +197,21 @@ export default function SiswaSessionsPage({ session, onLogout }) {
                                                         <svg className="h-3 w-3" fill="currentColor" viewBox="0 0 20 20"><path fillRule="evenodd" d="M16.707 5.293a1 1 0 010 1.414l-8 8a1 1 0 01-1.414 0l-4-4a1 1 0 011.414-1.414L8 12.586l7.293-7.293a1 1 0 011.414 0z" clipRule="evenodd" /></svg>
                                                         Selesai
                                                     </span>
-                                                    {bolehUlang && maksPercobaan !== null && (
+                                                    {maksPercobaan !== null && (bolehUlang || isSusulan) && (
                                                         <span className={`inline-flex items-center rounded-full px-2.5 py-0.5 text-[10px] font-bold border ${batasTercapai ? 'bg-slate-100 border-slate-200 text-slate-600' : 'bg-blue-50 border-blue-200 text-blue-700'}`}>
                                                             Percobaan: {jumlahPercobaan}/{maksPercobaan}x
                                                         </span>
                                                     )}
-                                                    {item.ada_soal_baru && bolehUlang && !batasTercapai && (
+                                                    {bolehUlang && (
+                                                        <span className={`inline-flex items-center rounded-full px-2 py-0.5 text-[10px] font-semibold border whitespace-nowrap ${
+                                                            item.metode_penilaian === 'terbaru'
+                                                                ? 'bg-sky-50 border-sky-200 text-sky-700'
+                                                                : 'bg-emerald-50 border-emerald-200 text-emerald-700'
+                                                        }`}>
+                                                            {item.metode_penilaian === 'terbaru' ? '🕒 Nilai Terbaru' : '🏆 Nilai Tertinggi'}
+                                                        </span>
+                                                    )}
+                                                    {item.ada_soal_baru && (bolehUlang || isSusulan) && !batasTercapai && (
                                                         <span className="inline-flex items-center gap-1 rounded-full bg-indigo-50 border border-indigo-200 px-2.5 py-0.5 text-[10px] font-bold text-indigo-700">
                                                             ✨ Soal Diperbarui
                                                         </span>
@@ -177,20 +219,29 @@ export default function SiswaSessionsPage({ session, onLogout }) {
                                                 </div>
                                             ) : isExpired ? (
                                                 <span className="inline-flex items-center rounded-full bg-rose-50 px-3 py-1 text-xs font-semibold text-rose-700 text-center">
-                                                    Waktu Habis
+                                                    {isSusulan ? 'Waktu Susulan Habis' : 'Waktu Habis'}
                                                 </span>
                                             ) : isBelumMulai ? (
                                                 <span className="inline-flex items-center rounded-full bg-slate-100 px-3 py-1 text-xs font-semibold text-slate-700">
-                                                    Sesi Belum Dimulai
+                                                    {isSusulan ? 'Susulan Belum Dimulai' : 'Sesi Belum Dimulai'}
                                                 </span>
                                             ) : (
                                                 <div className="flex flex-col items-start gap-1">
-                                                    <span className="inline-flex items-center rounded-full bg-amber-50 px-3 py-1 text-xs font-semibold text-amber-700">
-                                                        Belum Dikerjakan
+                                                    <span className={`inline-flex items-center rounded-full px-3 py-1 text-xs font-semibold ${isSusulan ? 'bg-violet-100 text-violet-800' : 'bg-amber-50 text-amber-700'}`}>
+                                                        {isSusulan ? 'Siap Susulan' : 'Belum Dikerjakan'}
                                                     </span>
-                                                    {bolehUlang && maksPercobaan !== null && (
+                                                    {maksPercobaan !== null && (bolehUlang || isSusulan) && (
                                                         <span className="inline-flex items-center rounded-full bg-blue-50 border border-blue-200 px-2.5 py-0.5 text-[10px] font-semibold text-blue-700">
                                                             Maks. {maksPercobaan}x pengerjaan
+                                                        </span>
+                                                    )}
+                                                    {bolehUlang && (
+                                                        <span className={`inline-flex items-center rounded-full px-2 py-0.5 text-[10px] font-semibold border whitespace-nowrap ${
+                                                            item.metode_penilaian === 'terbaru'
+                                                                ? 'bg-sky-50 border-sky-200 text-sky-700'
+                                                                : 'bg-emerald-50 border-emerald-200 text-emerald-700'
+                                                        }`}>
+                                                            {item.metode_penilaian === 'terbaru' ? '🕒 Nilai Terbaru' : '🏆 Nilai Tertinggi'}
                                                         </span>
                                                     )}
                                                 </div>
@@ -199,26 +250,34 @@ export default function SiswaSessionsPage({ session, onLogout }) {
                                         <td className="px-4 py-3 text-center">
                                             {batasTercapai ? (
                                                 <span className="inline-flex items-center justify-center rounded-xl bg-slate-200 px-4 py-2 text-sm font-semibold text-slate-500 cursor-not-allowed">
-                                                    {bolehUlang && maksPercobaan !== null
+                                                    {(bolehUlang || isSusulan) && maksPercobaan !== null
                                                         ? `Batas Tercapai (${jumlahPercobaan}/${maksPercobaan}x)`
                                                         : 'Sudah Dikerjakan'}
                                                 </span>
                                             ) : isExpired ? (
                                                 <span className="inline-flex items-center justify-center rounded-xl bg-slate-200 px-4 py-2 text-sm font-semibold text-slate-500 cursor-not-allowed">
-                                                    CBT Sudah Ditutup
+                                                    {isSusulan ? 'Susulan Berakhir' : 'CBT Sudah Ditutup'}
                                                 </span>
                                             ) : isBelumMulai ? (
                                                 <span className="inline-flex items-center justify-center rounded-xl bg-slate-200 px-4 py-2 text-sm font-semibold text-slate-500 cursor-not-allowed">
-                                                    Sesi Belum Dimulai
+                                                    {isSusulan ? 'Susulan Belum Dimulai' : 'Sesi Belum Dimulai'}
                                                 </span>
                                             ) : (
                                                 <button
                                                     onClick={() => handleStartExam(item)}
-                                                    className="inline-flex items-center justify-center rounded-xl bg-primary px-6 py-2 text-sm font-semibold text-white shadow-sm transition-all hover:bg-primary/85 hover:shadow-md focus:outline-none focus:ring-2 focus:ring-primary focus:ring-offset-2"
+                                                    className={`inline-flex items-center justify-center rounded-xl px-6 py-2 text-sm font-semibold text-white shadow-sm transition-all hover:shadow-md focus:outline-none focus:ring-2 focus:ring-offset-2 ${
+                                                        isSusulan
+                                                            ? 'bg-violet-600 hover:bg-violet-700 focus:ring-violet-500'
+                                                            : 'bg-primary hover:bg-primary/85 focus:ring-primary'
+                                                    }`}
                                                 >
-                                                    {sudahDikerjakan
-                                                        ? (sisaPercobaan !== null ? `Kerjakan Ulang (Sisa ${sisaPercobaan}x)` : 'Kerjakan Ulang')
-                                                        : 'Kerjakan'}
+                                                    {isSusulan
+                                                        ? (sudahDikerjakan && sisaPercobaan !== null
+                                                            ? `Kerjakan Susulan (Sisa ${sisaPercobaan}x)`
+                                                            : 'Kerjakan Susulan')
+                                                        : (sudahDikerjakan
+                                                            ? (sisaPercobaan !== null ? `Kerjakan Ulang (Sisa ${sisaPercobaan}x)` : 'Kerjakan Ulang')
+                                                            : 'Kerjakan')}
                                                 </button>
                                             )}
                                         </td>

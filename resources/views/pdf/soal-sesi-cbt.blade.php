@@ -134,7 +134,12 @@
         <p>
             {{ optional($sesi->waktu_mulai)->translatedFormat('l, d F Y') ?? '-' }}
             &nbsp;|&nbsp; Durasi: {{ $sesi->durasi_menit }} menit
-            &nbsp;|&nbsp; Jumlah Soal: {{ $soalList->count() }}
+            &nbsp;|&nbsp;
+            @if ($sesi->jumlah_soal_tampil && $sesi->jumlah_soal_tampil < $soalList->count())
+                Pool {{ $soalList->count() }} Soal &bull; Tampil {{ $sesi->jumlah_soal_tampil }} Soal Acak/Siswa
+            @else
+                Jumlah Soal: {{ $soalList->count() }}
+            @endif
         </p>
         @if ($withKunci)
             <span class="badge-kunci">VERSI GURU &mdash; DENGAN KUNCI JAWABAN</span>
@@ -161,7 +166,8 @@
         </div>
     @endif
 
-    @if ($withKunci && ($isMultiPaket || $acakSoal))
+    @php $isSubsetAcak = $sesi->jumlah_soal_tampil && $sesi->jumlah_soal_tampil < $soalList->count(); @endphp
+    @if ($withKunci && ($isMultiPaket || $acakSoal || $isSubsetAcak))
         <div class="info-sesi">
             <strong>Catatan Pengaturan Sesi:</strong>
             <ul>
@@ -170,6 +176,9 @@
                     @if ($group['jumlah_umum'] > 0)
                         <li>Soal bertanda <span class="tag-umum">UMUM</span> muncul di semua paket.</li>
                     @endif
+                @endif
+                @if ($isSubsetAcak)
+                    <li><strong>Penarikan Acak Subset Soal aktif:</strong> dari total pool <strong>{{ $soalList->count() }} soal</strong>, setiap siswa menerima <strong>{{ $sesi->jumlah_soal_tampil }} soal acak</strong> yang berbeda secara deterministik. Dokumen ini memuat seluruh soal master sesi.</li>
                 @endif
                 @if ($acakSoal)
                     <li><strong>Acak Urutan Soal aktif:</strong> urutan soal di layar CBT berbeda untuk tiap siswa. Nomor pada dokumen ini adalah <strong>nomor master</strong> (sama dengan kolom nomor soal di file Analisis Excel).</li>

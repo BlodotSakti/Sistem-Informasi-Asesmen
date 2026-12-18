@@ -12,6 +12,8 @@ import {
     getPgOptionImage,
     getMenjodohkanOptionImage,
     shouldHidePgOptionText,
+    classifySoalStatus,
+    summarizeSoalStatuses,
 } from '../lib/soalHelpers';
 
 function apiBase(path) {
@@ -594,37 +596,89 @@ export default function SiswaCbtPage({ session, onLogout, idSesi }) {
 
     // --- RESULT SCREEN ---
     if (resultData) {
-        const persen = resultData.total_bobot > 0 ? Number(((resultData.total_skor / resultData.total_bobot) * 100).toFixed(2)) : 0;
+        const detailHasilList = Array.isArray(resultData.detail_hasil) ? resultData.detail_hasil : [];
+        const statusSummary = summarizeSoalStatuses(detailHasilList);
+        const hasCompleteDetail = detailHasilList.length > 0 && detailHasilList.length >= Number(resultData.jumlah_soal || 0);
+
+        const skorPercobaanIni = resultData.skor_percobaan_ini !== undefined && resultData.skor_percobaan_ini !== null
+            ? Number(resultData.skor_percobaan_ini)
+            : Number(resultData.total_skor || 0);
+        const skorResmi = Number(resultData.total_skor ?? skorPercobaanIni);
+        const benarPercobaanIni = hasCompleteDetail
+            ? statusSummary.benar
+            : (resultData.jumlah_benar_percobaan_ini !== undefined && resultData.jumlah_benar_percobaan_ini !== null
+                ? Number(resultData.jumlah_benar_percobaan_ini)
+                : Number(resultData.jumlah_benar || 0));
+        const sebagianPercobaanIni = statusSummary.sebagian;
+        const salahPercobaanIni = hasCompleteDetail
+            ? statusSummary.salah
+            : Math.max(
+                0,
+                (resultData.jumlah_salah_percobaan_ini !== undefined && resultData.jumlah_salah_percobaan_ini !== null
+                    ? Number(resultData.jumlah_salah_percobaan_ini)
+                    : Number(resultData.jumlah_salah || 0)) - sebagianPercobaanIni
+            );
+        const hasSebagianBenar = sebagianPercobaanIni > 0;
+        const nilaiHero = Number(skorPercobaanIni.toFixed(2));
         return (
             <div className="min-h-screen bg-gradient-to-br from-slate-50 to-blue-50 font-sans text-slate-900">
                 <div className="mx-auto max-w-4xl px-4 sm:px-6 py-8 sm:py-12">
                     {/* Score Hero */}
                     <div className="mb-8 sm:mb-10 rounded-2xl sm:rounded-3xl border border-border bg-white p-6 sm:p-10 text-center shadow-lg">
                         <div className="mx-auto mb-4 flex h-28 w-28 sm:h-40 sm:w-40 items-center justify-center rounded-full bg-gradient-to-br from-blue-500 to-indigo-600 shadow-xl">
-                            <span className="text-2xl sm:text-4xl font-black text-white">{persen}%</span>
+                            <span data-testid="cbt-result-hero-score" className="text-2xl sm:text-4xl font-black text-white">{nilaiHero}</span>
                         </div>
                         <h1 className="text-2xl sm:text-3xl font-bold text-slate-800">Ujian Selesai!</h1>
                         <p className="mt-2 text-lg text-slate-500">{resultData.mata_pelajaran} — <span className="capitalize">{resultData.jenis_asesmen}</span></p>
-                        <div className="mt-3 inline-flex items-center rounded-full bg-slate-100 px-3 py-1 text-xs font-semibold text-slate-600">
-                            Tipe Soal: <span className="ml-1 uppercase text-slate-800">{resultData.tipe_soal || 'CBT'}</span>
+                        <div className="mt-3 flex flex-wrap items-center justify-center gap-2">
+                            <div className="inline-flex items-center rounded-full bg-slate-100 px-3 py-1 text-xs font-semibold text-slate-600">
+                                Tipe Soal: <span className="ml-1 uppercase text-slate-800">{resultData.tipe_soal || 'CBT'}</span>
+                            </div>
+                            {resultData.sesi?.is_susulan && (
+                                <div className="inline-flex items-center gap-1 rounded-full bg-violet-100 border border-violet-300 px-3 py-1 text-xs font-bold text-violet-800">
+                                    📌 Ujian Susulan
+                                </div>
+                            )}
+                            {Number(resultData.percobaan_ke || 1) > 1 && (
+                                <div className={`inline-flex items-center gap-1 rounded-full border px-3 py-1 text-xs font-bold ${
+                                    resultData.sesi?.metode_penilaian === 'terbaru'
+                                        ? 'bg-sky-50 border-sky-200 text-sky-700'
+                                        : 'bg-emerald-50 border-emerald-200 text-emerald-700'
+                                }`}>
+                                    {resultData.sesi?.metode_penilaian === 'terbaru'
+                                        ? `🕒 Nilai Terbaru Digunakan (Percobaan ke-${resultData.percobaan_dipakai ?? resultData.percobaan_ke})`
+                                        : `🏆 Nilai Tertinggi Digunakan (Percobaan ke-${resultData.percobaan_dipakai ?? resultData.percobaan_tertinggi ?? resultData.percobaan_ke})`}
+                                </div>
+                            )}
                         </div>
+                        {Number(resultData.percobaan_ke || 1) > 1 && Number(skorPercobaanIni.toFixed(2)) !== Number(skorResmi.toFixed(2)) && (
+                            <p className="mt-2 text-xs text-slate-500">
+                                Skor percobaan ke-{resultData.percobaan_ke} ini: <strong className="text-slate-700">{skorPercobaanIni.toFixed(2)}</strong> • Skor resmi yang tercatat: <strong className="text-primary">{skorResmi.toFixed(2)}</strong>
+                            </p>
+                        )}
 
-                        <div className="mt-8 grid grid-cols-2 gap-4 sm:grid-cols-4">
+                        <div className={`mt-8 grid gap-3 sm:gap-4 ${hasSebagianBenar ? 'grid-cols-2 sm:grid-cols-3 lg:grid-cols-5' : 'grid-cols-2 sm:grid-cols-4'}`}>
                             <div className="rounded-2xl bg-primary/5 px-4 py-5">
-                                <p className="text-2xl font-bold text-primary">{Number(resultData.total_skor).toFixed(2)}</p>
+                                <p className="text-2xl font-bold text-primary">{skorPercobaanIni.toFixed(2)}</p>
                                 <p className="mt-1 text-xs font-medium text-primary">Skor / {resultData.total_bobot}</p>
                             </div>
-                            <div className="rounded-2xl bg-emerald-50 px-4 py-5">
-                                <p className="text-2xl font-bold text-emerald-700">{resultData.jumlah_benar}</p>
-                                <p className="mt-1 text-xs font-medium text-emerald-500">Benar</p>
+                            <div className="rounded-2xl bg-emerald-50 px-4 py-5" data-testid="summary-card-benar">
+                                <p className="text-2xl font-bold text-emerald-700">{benarPercobaanIni}</p>
+                                <p className="mt-1 text-xs font-medium text-emerald-600">Benar</p>
                             </div>
-                            <div className="rounded-2xl bg-rose-50 px-4 py-5">
-                                <p className="text-2xl font-bold text-rose-700">{resultData.jumlah_salah}</p>
+                            {hasSebagianBenar && (
+                                <div className="rounded-2xl border border-amber-200/70 bg-amber-50 px-4 py-5" data-testid="summary-card-sebagian">
+                                    <p className="text-2xl font-bold text-amber-700">{sebagianPercobaanIni}</p>
+                                    <p className="mt-1 text-xs font-medium text-amber-700">Sebagian Benar</p>
+                                </div>
+                            )}
+                            <div className="rounded-2xl bg-rose-50 px-4 py-5" data-testid="summary-card-salah">
+                                <p className="text-2xl font-bold text-rose-700">{salahPercobaanIni}</p>
                                 <p className="mt-1 text-xs font-medium text-error">Salah</p>
                             </div>
-                            <div className="rounded-2xl bg-amber-50 px-4 py-5">
-                                <p className="text-2xl font-bold text-amber-700">{resultData.jumlah_soal}</p>
-                                <p className="mt-1 text-xs font-medium text-accent">Total Soal</p>
+                            <div className={`rounded-2xl px-4 py-5 ${hasSebagianBenar ? 'col-span-2 sm:col-span-1 bg-slate-100/80' : 'bg-amber-50'}`} data-testid="summary-card-total">
+                                <p className={`text-2xl font-bold ${hasSebagianBenar ? 'text-slate-700' : 'text-amber-700'}`}>{resultData.jumlah_soal}</p>
+                                <p className={`mt-1 text-xs font-medium ${hasSebagianBenar ? 'text-slate-500' : 'text-accent'}`}>Total Soal</p>
                             </div>
                         </div>
                     </div>
@@ -632,7 +686,7 @@ export default function SiswaCbtPage({ session, onLogout, idSesi }) {
                     {/* Per-soal breakdown */}
                     <h2 className="mb-4 text-xl font-bold text-slate-800">Ringkasan Jawaban</h2>
                     <div className="space-y-4">
-                        {(resultData.detail_hasil || []).map((rawItem, idx) => {
+                        {detailHasilList.map((rawItem, idx) => {
                             const soalFromExam = (soalData || []).find((s) => Number(s.id_detail) === Number(rawItem.id_detail)) || {};
                             const item = {
                                 ...soalFromExam,
@@ -646,13 +700,14 @@ export default function SiswaCbtPage({ session, onLogout, idSesi }) {
                             };
                             const imgSrc = getMediaUrl(item.gambar_soal_url || item.gambar_soal);
                             const audioSrc = getMediaUrl(item.audio_soal_url || item.audio_soal);
+                            const soalStatus = classifySoalStatus(item);
 
                             return (
-                            <div key={item.id_detail || idx} className={`rounded-2xl border p-5 shadow-sm ${item.skor_diperoleh == item.bobot_nilai ? 'border-emerald-200 bg-emerald-50/40' : item.skor_diperoleh > 0 ? 'border-amber-200 bg-amber-50/40' : 'border-rose-200 bg-rose-50/40'}`}>
-                                <div className="flex items-start justify-between">
+                            <div key={item.id_detail || idx} className={`rounded-2xl border p-5 shadow-sm ${soalStatus === 'benar' ? 'border-emerald-200 bg-emerald-50/40' : soalStatus === 'sebagian' ? 'border-amber-200 bg-amber-50/40' : 'border-rose-200 bg-rose-50/40'}`}>
+                                <div className="flex flex-wrap items-start justify-between gap-2">
                                     <h3 className="font-semibold text-slate-800">Soal {idx + 1}</h3>
-                                    <span className={`rounded-full px-3 py-1 text-xs font-bold ${item.skor_diperoleh == item.bobot_nilai ? 'bg-emerald-100 text-emerald-700' : item.skor_diperoleh > 0 ? 'bg-amber-100 text-amber-700' : 'bg-rose-100 text-rose-700'}`}>
-                                        {item.skor_diperoleh == item.bobot_nilai ? '✓ Benar' : item.skor_diperoleh > 0 ? '○ Sebagian Benar' : '✗ Salah'} — {item.skor_diperoleh}/{item.bobot_nilai}
+                                    <span className={`rounded-full px-3 py-1 text-xs font-bold ${soalStatus === 'benar' ? 'bg-emerald-100 text-emerald-700' : soalStatus === 'sebagian' ? 'bg-amber-100 text-amber-800' : 'bg-rose-100 text-rose-700'}`}>
+                                        {soalStatus === 'benar' ? '✓ Benar' : soalStatus === 'sebagian' ? '◐ Sebagian Benar' : '✗ Salah'} — {Number(item.skor_diperoleh).toFixed(2).replace(/\.00$/, '')}/{Number(item.bobot_nilai).toFixed(2).replace(/\.00$/, '')}
                                     </span>
                                 </div>
                                 <p className="mt-2 text-sm text-slate-600 whitespace-pre-wrap">{item.isi_soal}</p>
@@ -1030,6 +1085,7 @@ export default function SiswaCbtPage({ session, onLogout, idSesi }) {
                         <p className="text-[10px] sm:text-xs font-medium text-accent/80 uppercase tracking-widest truncate">
                             {sesiData?.tipe_soal || 'CBT'} • {sesiData?.jenis_asesmen}
                             {sesiData?.paket_aktif ? ` • 📦 ${sesiData.paket_aktif}` : ''}
+                            {sesiData?.is_susulan ? ' • 📌 Susulan' : ''}
                         </p>
                     </div>
                 </div>

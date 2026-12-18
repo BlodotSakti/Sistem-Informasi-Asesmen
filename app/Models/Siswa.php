@@ -93,4 +93,9 @@ class Siswa extends Model
     {
         return $this->hasMany(PercobaanCbt::class, 'id_siswa', 'id_siswa');
     }
+
+    public function aksesSusulanCbt(): HasMany
+    {
+        return $this->hasMany(AksesSusulanCbt::class, 'id_siswa', 'id_siswa');
+    }
 }

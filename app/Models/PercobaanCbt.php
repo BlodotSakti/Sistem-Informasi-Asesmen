@@ -50,10 +50,35 @@ class PercobaanCbt extends Model
     }
 
     /**
-     * Sinkronisasi nilai tertinggi dari seluruh percobaan ke JawabanSiswa & AnalisisDiagnostik.
-     * Mengembalikan record percobaan terbaik (highest attempt).
+     * Memilih percobaan efektif berdasarkan metode pengambilan nilai sesi:
+     * - 'tertinggi': skor terbesar (jika seri, percobaan_ke terbaru).
+     * - 'terbaru': percobaan terakhir yang disubmit (percobaan_ke terbesar).
      */
-    public static function syncHighestAttempt(int $id_siswa, int $id_sesi): ?self
+    public static function selectEffectiveAttempt(\Illuminate\Support\Collection $attempts, string $metode = 'tertinggi'): ?self
+    {
+        if ($attempts->isEmpty()) {
+            return null;
+        }
+
+        if ($metode === 'terbaru') {
+            return $attempts->sortByDesc('percobaan_ke')->first();
+        }
+
+        return $attempts->sort(function ($a, $b) {
+            $skorA = (float) $a->total_skor;
+            $skorB = (float) $b->total_skor;
+            if ($skorA == $skorB) {
+                return $b->percobaan_ke <=> $a->percobaan_ke;
+            }
+            return $skorB <=> $skorA;
+        })->first();
+    }
+
+    /**
+     * Sinkronisasi nilai efektif (tertinggi atau terbaru sesuai pengaturan sesi)
+     * dari seluruh percobaan ke JawabanSiswa & AnalisisDiagnostik.
+     */
+    public static function syncEffectiveAttempt(int $id_siswa, int $id_sesi, ?string $metode = null): ?self
     {
         $attempts = self::where('id_siswa', $id_siswa)
             ->where('id_sesi', $id_sesi)
@@ -63,29 +88,26 @@ class PercobaanCbt extends Model
             return null;
         }
 
-        // Cari percobaan dengan total_skor tertinggi. Jika skor sama, prioritaskan percobaan terbaru.
-        $highest = $attempts->sort(function ($a, $b) {
-            $skorA = (float) $a->total_skor;
-            $skorB = (float) $b->total_skor;
-            if ($skorA == $skorB) {
-                return $b->percobaan_ke <=> $a->percobaan_ke;
-            }
-            return $skorB <=> $skorA;
-        })->first();
+        if ($metode === null) {
+            $rawMetode = SesiAsesmen::where('id_sesi', $id_sesi)->value('metode_penilaian');
+            $metode = $rawMetode === 'terbaru' ? 'terbaru' : 'tertinggi';
+        }
 
-        if (!$highest) {
+        $selected = self::selectEffectiveAttempt($attempts, $metode);
+
+        if (!$selected) {
             return null;
         }
 
-        // 1. Sinkronkan JawabanSiswa agar mencerminkan jawaban percobaan tertinggi
-        if (!empty($highest->data_jawaban) && is_array($highest->data_jawaban)) {
+        // 1. Sinkronkan JawabanSiswa agar mencerminkan jawaban percobaan terpilih
+        if (!empty($selected->data_jawaban) && is_array($selected->data_jawaban)) {
             $sessionDetailIds = DetailSesiSoal::where('id_sesi', $id_sesi)->pluck('id_detail');
             if ($sessionDetailIds->isNotEmpty()) {
                 JawabanSiswa::where('id_siswa', $id_siswa)
                     ->whereIn('id_detail', $sessionDetailIds)
                     ->delete();
 
-                foreach ($highest->data_jawaban as $dj) {
+                foreach ($selected->data_jawaban as $dj) {
                     if (empty($dj['id_detail']) || !$sessionDetailIds->contains((int) $dj['id_detail'])) {
                         continue;
                     }
@@ -111,19 +133,44 @@ class PercobaanCbt extends Model
 
         if ($analisis) {
             $analisis->update([
-                'skor_total' => $highest->total_skor,
+                'skor_total' => $selected->total_skor,
             ]);
         } else {
             AnalisisDiagnostik::create([
                 'id_siswa' => $id_siswa,
                 'id_sesi' => $id_sesi,
-                'skor_total' => $highest->total_skor,
+                'skor_total' => $selected->total_skor,
                 'narasi_kekuatan' => 'Sedang diproses oleh AI...',
                 'narasi_kelemahan' => 'Sedang diproses oleh AI...',
                 'tanggal_generate' => now(),
             ]);
         }
 
-        return $highest;
+        return $selected;
+    }
+
+    /**
+     * Sinkronisasi ulang seluruh siswa yang memiliki percobaan pada satu sesi
+     * (dipanggil saat guru mengubah metode_penilaian di Edit Jadwal CBT).
+     */
+    public static function syncAllStudentsForSession(int $id_sesi, ?string $metode = null): int
+    {
+        $siswaIds = self::where('id_sesi', $id_sesi)
+            ->distinct()
+            ->pluck('id_siswa');
+
+        foreach ($siswaIds as $idSiswa) {
+            self::syncEffectiveAttempt((int) $idSiswa, $id_sesi, $metode);
+        }
+
+        return $siswaIds->count();
+    }
+
+    /**
+     * Alias kompatibilitas mundur: otomatis mengikuti metode_penilaian pada sesi terkait.
+     */
+    public static function syncHighestAttempt(int $id_siswa, int $id_sesi): ?self
+    {
+        return self::syncEffectiveAttempt($id_siswa, $id_sesi);
     }
 }

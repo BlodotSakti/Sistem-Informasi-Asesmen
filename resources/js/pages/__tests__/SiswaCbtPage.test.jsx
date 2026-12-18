@@ -212,9 +212,101 @@ describe('SiswaCbtPage Component', () => {
         await enterExamMode();
         await submitExamViaUi();
 
-        expect(screen.getByText('33.33%')).toBeInTheDocument();
+        expect(screen.getByTestId('cbt-result-hero-score')).toHaveTextContent('10');
+        expect(screen.queryByText('33.33%')).not.toBeInTheDocument();
         expect(screen.getByText('10.00')).toBeInTheDocument();
         expect(screen.getByText('Kembali ke Dashboard')).toBeInTheDocument();
+    });
+
+    it('shows current attempt score without percent sign in blue circle even when highest score from attempt 1 is kept', async () => {
+        global.fetch = vi.fn((url) => {
+            const urlStr = String(url);
+            if (urlStr.includes('/submit')) {
+                return Promise.resolve({
+                    ok: true,
+                    json: () => Promise.resolve({
+                        ...mockSubmitResponse,
+                        total_skor: 93.75,
+                        skor_percobaan_ini: 58.33,
+                        total_bobot: 100,
+                        jumlah_soal: 4,
+                        jumlah_benar: 3,
+                        jumlah_salah: 1,
+                        jumlah_benar_percobaan_ini: 2,
+                        jumlah_salah_percobaan_ini: 2,
+                        percobaan_ke: 2,
+                        percobaan_tertinggi: 1,
+                        percobaan_dipakai: 1,
+                        sesi: {
+                            tampilkan_kunci: true,
+                            acak_opsi: false,
+                            is_susulan: false,
+                            metode_penilaian: 'tertinggi',
+                        },
+                    }),
+                });
+            }
+            return Promise.resolve({
+                ok: true,
+                json: () => Promise.resolve(mockFetchData),
+            });
+        });
+
+        render(<SiswaCbtPage session={mockSession} idSesi={1} onLogout={() => {}} />);
+
+        await enterExamMode();
+        await submitExamViaUi();
+
+        expect(screen.getByTestId('cbt-result-hero-score')).toHaveTextContent('58.33');
+        expect(screen.getByTestId('cbt-result-hero-score').textContent).not.toContain('%');
+        expect(screen.getByText(/Nilai Tertinggi Digunakan \(Percobaan ke-1\)/i)).toBeInTheDocument();
+        expect(screen.getByText('93.75')).toBeInTheDocument();
+        expect(screen.queryByTestId('summary-card-sebagian')).not.toBeInTheDocument();
+    });
+
+    it('shows adaptive Sebagian Benar summary card when partial scores exist so Benar + Sebagian + Salah equals Total', async () => {
+        global.fetch = vi.fn((url) => {
+            const urlStr = String(url);
+            if (urlStr.includes('/submit')) {
+                return Promise.resolve({
+                    ok: true,
+                    json: () => Promise.resolve({
+                        ...mockSubmitResponse,
+                        total_skor: 85.42,
+                        skor_percobaan_ini: 85.42,
+                        total_bobot: 100,
+                        jumlah_soal: 4,
+                        jumlah_benar: 2,
+                        jumlah_salah: 2,
+                        jumlah_benar_percobaan_ini: 2,
+                        jumlah_salah_percobaan_ini: 2,
+                        percobaan_ke: 1,
+                        detail_hasil: [
+                            { id_detail: 101, isi_soal: 'Soal 1', jenis_soal: 'pilihan_ganda', bobot_nilai: 25, skor_diperoleh: 25, is_correct: true },
+                            { id_detail: 102, isi_soal: 'Soal 2', jenis_soal: 'menjodohkan', bobot_nilai: 25, skor_diperoleh: 18.75, is_correct: false },
+                            { id_detail: 103, isi_soal: 'Soal 3', jenis_soal: 'benar_salah', bobot_nilai: 25, skor_diperoleh: 25, is_correct: true },
+                            { id_detail: 104, isi_soal: 'Soal 4', jenis_soal: 'menjodohkan', bobot_nilai: 25, skor_diperoleh: 16.67, is_correct: false },
+                        ],
+                    }),
+                });
+            }
+            return Promise.resolve({
+                ok: true,
+                json: () => Promise.resolve(mockFetchData),
+            });
+        });
+
+        render(<SiswaCbtPage session={mockSession} idSesi={1} onLogout={() => {}} />);
+
+        await enterExamMode();
+        await submitExamViaUi();
+
+        expect(screen.getByTestId('cbt-result-hero-score')).toHaveTextContent('85.42');
+        expect(screen.getByTestId('summary-card-benar')).toHaveTextContent('2');
+        expect(screen.getByTestId('summary-card-sebagian')).toHaveTextContent('2');
+        expect(screen.getByTestId('summary-card-sebagian')).toHaveTextContent('Sebagian Benar');
+        expect(screen.getByTestId('summary-card-salah')).toHaveTextContent('0');
+        expect(screen.getByTestId('summary-card-total')).toHaveTextContent('4');
     });
 
     it('clears localStorage after successful submit', async () => {

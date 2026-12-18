@@ -3,6 +3,7 @@
 namespace App\Http\Controllers\Api;
 
 use App\Http\Controllers\Controller;
+use App\Models\AksesSusulanCbt;
 use App\Models\AnalisisDiagnostik;
 use App\Models\Apresiasi;
 use App\Models\BeritaAcara;
@@ -68,6 +69,11 @@ class SiswaController extends Controller
                 ->pluck('id_sesi')
                 ->toArray();
 
+            $aksesSusulanBySesi = AksesSusulanCbt::where('id_siswa', $idSiswa)
+                ->whereIn('id_sesi', $sessionIds)
+                ->get()
+                ->keyBy('id_sesi');
+
             $allDetailIds = $paginated->getCollection()->flatMap(function ($sesi) {
                 return $sesi->detailSesiSoal->pluck('id_detail');
             })->unique()->values();
@@ -77,7 +83,7 @@ class SiswaController extends Controller
                 ->pluck('id_detail')
                 ->toArray();
 
-            $paginated->getCollection()->transform(function ($sesi) use ($idSiswa, $percobaanBySesi, $analisisSesiIds, $answeredDetailIds, $activeLocks) {
+            $paginated->getCollection()->transform(function ($sesi) use ($idSiswa, $percobaanBySesi, $analisisSesiIds, $answeredDetailIds, $activeLocks, $aksesSusulanBySesi) {
                 $attemptCount = $percobaanBySesi->get($sesi->id_sesi)?->count() ?? 0;
                 $resolved = $sesi->resolveSoalForSiswa($idSiswa, max(0, $attemptCount - 1));
                 $sesiDetailIds = $resolved['details']->pluck('id_detail')->toArray();
@@ -89,16 +95,31 @@ class SiswaController extends Controller
                 // Jawaban draft auto-save tidak boleh membuat status menjadi 'Selesai' sebelum siswa menekan kumpul ujian.
                 $hasSubmitted = ($attemptCount > 0 || in_array($sesi->id_sesi, $analisisSesiIds)) && !$isLocked;
                 $effectiveAttempts = $isLocked ? $attemptCount : max($attemptCount, $hasSubmitted ? 1 : 0);
-                $batasTercapai = !$isLocked && $sesi->hasReachedAttemptLimit($attemptCount, $hasSubmitted);
-                $sisaPercobaan = ($sesi->boleh_ulang && $sesi->maks_percobaan)
-                    ? max(0, (int) $sesi->maks_percobaan - $effectiveAttempts)
-                    : null;
+
+                $aksesSusulan = $aksesSusulanBySesi->get($sesi->id_sesi);
+                $access = $sesi->resolveAccessForSiswa($attemptCount, $hasSubmitted, $aksesSusulan);
+                $batasTercapai = !$isLocked && $access['batas_percobaan_tercapai'];
 
                 $sesi->sudah_dikerjakan = $hasSubmitted;
                 $sesi->is_locked = $isLocked;
                 $sesi->jumlah_percobaan = $effectiveAttempts;
                 $sesi->batas_percobaan_tercapai = $batasTercapai;
-                $sesi->sisa_percobaan = $sisaPercobaan;
+                $sesi->maks_percobaan_efektif = $access['effective_maks_percobaan'];
+                $sesi->sisa_percobaan = $access['sisa_percobaan'];
+                $sesi->is_susulan = $access['is_susulan'];
+                $sesi->has_riwayat_susulan = $access['has_riwayat_susulan'];
+                $sesi->waktu_mulai_efektif = $access['effective_waktu_mulai'];
+                $sesi->waktu_selesai_efektif = $access['effective_waktu_selesai'];
+                $sesi->akses_susulan = $aksesSusulan ? [
+                    'waktu_mulai_susulan' => $aksesSusulan->waktu_mulai_susulan,
+                    'waktu_selesai_susulan' => $aksesSusulan->waktu_selesai_susulan,
+                    'mode_kuota' => $aksesSusulan->mode_kuota,
+                    'kuota_percobaan_susulan' => $aksesSusulan->kuota_percobaan_susulan,
+                    'percobaan_awal' => $aksesSusulan->percobaan_awal,
+                    'is_aktif' => (bool) $aksesSusulan->is_aktif,
+                    'diikuti_pada' => $aksesSusulan->diikuti_pada,
+                    'catatan' => $aksesSusulan->catatan,
+                ] : null;
                 $sesi->ada_soal_baru = $hasSubmitted && !$batasTercapai && $answeredCount < count($sesiDetailIds);
                 $sesi->jumlah_soal_siswa = count($sesiDetailIds);
                 $sesi->paket_aktif = $resolved['paket_aktif'];
@@ -225,7 +246,15 @@ class SiswaController extends Controller
         $pendingSessionCount = $kelasAktif
             ? SesiAsesmen::query()
                 ->where('id_kelas', $kelasAktif->id_kelas)
-                ->where('waktu_mulai', '>=', now())
+                ->where(function ($q) use ($idSiswa) {
+                    $q->where('waktu_mulai', '>=', now())
+                        ->orWhereHas('aksesSusulan', function ($sub) use ($idSiswa) {
+                            $sub->where('id_siswa', $idSiswa)
+                                ->where('is_aktif', true)
+                                ->where('waktu_selesai_susulan', '>=', now())
+                                ->whereNull('diikuti_pada');
+                        });
+                })
                 ->count()
             : 0;
 
@@ -584,22 +613,6 @@ class SiswaController extends Controller
             ], 403);
         }
 
-        // Check if session has ended
-        if ($sesi->waktu_selesai && now()->gt($sesi->waktu_selesai)) {
-            return response()->json([
-                'message' => 'Waktu pengerjaan ujian telah berakhir.',
-                'waktu_habis' => true,
-            ], 403);
-        }
-
-        // Check if session has started
-        if ($sesi->waktu_mulai && now()->lt($sesi->waktu_mulai)) {
-            return response()->json([
-                'message' => 'Ujian belum dimulai.',
-                'belum_mulai' => true,
-            ], 403);
-        }
-
         $attemptCount = PercobaanCbt::where('id_siswa', $siswa->id_siswa)
             ->where('id_sesi', $id_sesi)
             ->count();
@@ -609,18 +622,36 @@ class SiswaController extends Controller
                 ->where('id_sesi', $id_sesi)
                 ->exists();
 
-        // Check if student already completed and retakes not allowed or attempt limit reached
-        if ($sesi->hasReachedAttemptLimit($attemptCount, $hasSubmittedAttempt)) {
-            $limitMessage = !$sesi->boleh_ulang
-                ? 'Anda sudah mengerjakan ujian ini dan tidak diperbolehkan mengulang.'
-                : "Anda telah mencapai batas maksimal pengerjaan ulang ({$sesi->maks_percobaan}x) untuk ujian ini.";
+        $aksesSusulan = AksesSusulanCbt::where('id_sesi', $id_sesi)
+            ->where('id_siswa', $siswa->id_siswa)
+            ->first();
+
+        $access = $sesi->resolveAccessForSiswa($attemptCount, $hasSubmittedAttempt, $aksesSusulan, now(), 0);
+
+        if (!$access['can_access']) {
+            if ($access['deny_code'] === 'waktu_habis') {
+                return response()->json([
+                    'message' => $access['deny_reason'],
+                    'waktu_habis' => true,
+                    'is_susulan' => $access['is_susulan'],
+                ], 403);
+            }
+
+            if ($access['deny_code'] === 'belum_mulai') {
+                return response()->json([
+                    'message' => $access['deny_reason'],
+                    'belum_mulai' => true,
+                    'is_susulan' => $access['is_susulan'],
+                ], 403);
+            }
 
             return response()->json([
-                'message' => $limitMessage,
+                'message' => $access['deny_reason'],
                 'sudah_dikerjakan' => true,
-                'batas_percobaan_tercapai' => (bool) ($sesi->boleh_ulang && $sesi->maks_percobaan !== null),
-                'jumlah_percobaan' => max($attemptCount, $hasSubmittedAttempt ? 1 : 0),
-                'maks_percobaan' => $sesi->boleh_ulang ? $sesi->maks_percobaan : 1,
+                'batas_percobaan_tercapai' => $access['batas_percobaan_tercapai'],
+                'jumlah_percobaan' => $access['effective_attempts'],
+                'maks_percobaan' => $access['effective_maks_percobaan'],
+                'is_susulan' => $access['is_susulan'],
             ], 403);
         }
 
@@ -660,7 +691,7 @@ class SiswaController extends Controller
 
         // SAFE RETAKE LOGIC:
         // Jika sudah pernah submit ujian ini, jangan kembalikan jawaban lama ke frontend agar tampilan bersih.
-        if ($hasSubmittedAttempt && $sesi->boleh_ulang) {
+        if ($hasSubmittedAttempt && ($sesi->boleh_ulang || $access['is_susulan'])) {
             $jawaban = collect(); // Kosongkan riwayat yang dikirim ke frontend
         }
 
@@ -672,8 +703,8 @@ class SiswaController extends Controller
             $durasiMenit = max(1, (int) ($sesi->durasi_menit ?? 60));
             $targetExpiry = now()->addMinutes($durasiMenit + 30);
 
-            if ($sesi->waktu_selesai) {
-                $bySessionEnd = \Carbon\Carbon::parse($sesi->waktu_selesai)->addMinutes(15);
+            if ($access['effective_waktu_selesai']) {
+                $bySessionEnd = \Carbon\Carbon::parse($access['effective_waktu_selesai'])->addMinutes(15);
                 $maxReasonableExpiry = now()->addHours(12);
                 if ($bySessionEnd->gt($maxReasonableExpiry)) {
                     $bySessionEnd = $maxReasonableExpiry;
@@ -706,16 +737,20 @@ class SiswaController extends Controller
                 'tipe_soal' => $sesi->tipe_soal,
                 'jenis_asesmen' => $sesi->jenis_asesmen,
                 'durasi_menit' => $sesi->durasi_menit,
-                'waktu_mulai' => $sesi->waktu_mulai,
-                'waktu_selesai' => $sesi->waktu_selesai,
+                'waktu_mulai' => $access['effective_waktu_mulai'],
+                'waktu_selesai' => $access['effective_waktu_selesai'],
                 'mata_pelajaran' => $sesi->mataPelajaran?->nama_mapel,
                 'boleh_ulang' => (bool) $sesi->boleh_ulang,
-                'maks_percobaan' => $sesi->boleh_ulang ? $sesi->maks_percobaan : 1,
+                'maks_percobaan' => $access['effective_maks_percobaan'],
+                'metode_penilaian' => $sesi->normalizedMetodePenilaian(),
                 'percobaan_ke' => $attemptCount + 1,
                 'paket_aktif' => $resolved['paket_aktif'],
                 'distribusi_paket' => (bool) $sesi->distribusi_paket,
                 'acak_soal' => (bool) $sesi->acak_soal,
                 'acak_opsi' => (bool) $sesi->acak_opsi,
+                'jumlah_soal_tampil' => $sesi->jumlah_soal_tampil,
+                'is_susulan' => $access['is_susulan'],
+                'catatan_susulan' => $access['is_susulan'] ? $aksesSusulan?->catatan : null,
             ],
             'soal' => $soal,
             'jawaban_tersimpan' => $jawaban->values()->map(function ($item) {
@@ -748,10 +783,6 @@ class SiswaController extends Controller
             ->with(['detailSesiSoal.bankSoal.mataPelajaran', 'mataPelajaran'])
             ->findOrFail($id_sesi);
 
-        if ($sesi->waktu_selesai && now()->gt(\Carbon\Carbon::parse($sesi->waktu_selesai)->addMinutes(5))) {
-            return response()->json(['message' => 'Waktu ujian telah berakhir'], 403);
-        }
-
         // Cek Lockout Pelanggaran
         $isLocked = \App\Models\LogPelanggaranCbt::where('id_siswa', $siswa->id_siswa)
             ->where('id_sesi', $id_sesi)
@@ -765,10 +796,6 @@ class SiswaController extends Controller
             ], 403);
         }
 
-        if ($sesi->waktu_mulai && now()->lt($sesi->waktu_mulai)) {
-            return response()->json(['message' => 'Ujian belum dimulai'], 403);
-        }
-
         $attemptCount = PercobaanCbt::where('id_siswa', $siswa->id_siswa)
             ->where('id_sesi', $id_sesi)
             ->count();
@@ -778,15 +805,27 @@ class SiswaController extends Controller
                 ->where('id_sesi', $id_sesi)
                 ->exists();
 
-        if ($sesi->hasReachedAttemptLimit($attemptCount, $hasSubmittedAttempt)) {
-            $limitMessage = !$sesi->boleh_ulang
-                ? 'Anda sudah mengerjakan ujian ini dan tidak diperbolehkan mengulang.'
-                : "Batas maksimal pengerjaan ulang ({$sesi->maks_percobaan}x) telah tercapai.";
+        $aksesSusulan = AksesSusulanCbt::where('id_sesi', $id_sesi)
+            ->where('id_siswa', $siswa->id_siswa)
+            ->first();
+
+        $access = $sesi->resolveAccessForSiswa($attemptCount, $hasSubmittedAttempt, $aksesSusulan, now(), 5);
+
+        if (!$access['can_access']) {
+            if ($access['deny_code'] === 'sudah_dikerjakan') {
+                return response()->json([
+                    'message' => $access['deny_reason'],
+                    'sudah_dikerjakan' => true,
+                    'batas_percobaan_tercapai' => $access['batas_percobaan_tercapai'],
+                    'is_susulan' => $access['is_susulan'],
+                ], 403);
+            }
 
             return response()->json([
-                'message' => $limitMessage,
-                'sudah_dikerjakan' => true,
-                'batas_percobaan_tercapai' => (bool) ($sesi->boleh_ulang && $sesi->maks_percobaan !== null),
+                'message' => $access['deny_reason'],
+                'waktu_habis' => $access['deny_code'] === 'waktu_habis',
+                'belum_mulai' => $access['deny_code'] === 'belum_mulai',
+                'is_susulan' => $access['is_susulan'],
             ], 403);
         }
 
@@ -1044,8 +1083,14 @@ class SiswaController extends Controller
             'data_jawaban' => $resultPerSoal,
         ]);
 
-        // --- Logic Nilai Tertinggi: Sinkronkan ke percobaan terbaik ---
-        $highestAttempt = PercobaanCbt::syncHighestAttempt($siswa->id_siswa, $id_sesi);
+        // --- Logic Pengambilan Nilai Efektif (Tertinggi atau Terbaru sesuai pengaturan sesi) ---
+        $metodePenilaian = $sesi->normalizedMetodePenilaian();
+        $highestAttempt = PercobaanCbt::syncEffectiveAttempt($siswa->id_siswa, $id_sesi, $metodePenilaian);
+
+        // --- Tandai Permanen Jika Siswa Mengerjakan Melalui Akses Susulan ---
+        if ($aksesSusulan && $aksesSusulan->is_aktif) {
+            $aksesSusulan->forceFill(['diikuti_pada' => now()])->save();
+        }
 
         // --- Trigger Gemini AI Analisis Diagnostik (Asinkron) ---
         $analisisDiagnostik = null;
@@ -1108,11 +1153,16 @@ class SiswaController extends Controller
             'jumlah_soal' => count($resultPerSoal),
             'jumlah_benar' => $highestAttempt ? $highestAttempt->jumlah_benar : $jumlahBenar,
             'jumlah_salah' => $highestAttempt ? $highestAttempt->jumlah_salah : $jumlahSalah,
+            'jumlah_benar_percobaan_ini' => $jumlahBenar,
+            'jumlah_salah_percobaan_ini' => $jumlahSalah,
             'percobaan_ke' => $percobaanKe,
             'percobaan_tertinggi' => $highestAttempt ? $highestAttempt->percobaan_ke : $percobaanKe,
+            'percobaan_dipakai' => $highestAttempt ? $highestAttempt->percobaan_ke : $percobaanKe,
             'sesi' => [
                 'tampilkan_kunci' => $sesi->tampilkan_kunci,
                 'acak_opsi' => (bool) $sesi->acak_opsi,
+                'is_susulan' => $access['is_susulan'],
+                'metode_penilaian' => $metodePenilaian,
             ],
             'mata_pelajaran' => $sesi->mataPelajaran?->nama_mapel,
             'jenis_asesmen' => $sesi->jenis_asesmen,
@@ -1135,14 +1185,6 @@ class SiswaController extends Controller
 
         $sesi = SesiAsesmen::findOrFail($id_sesi);
 
-        if ($sesi->waktu_selesai && now()->gt(\Carbon\Carbon::parse($sesi->waktu_selesai)->addMinutes(5))) {
-            return response()->json(['message' => 'Waktu ujian telah berakhir'], 403);
-        }
-
-        if ($sesi->waktu_mulai && now()->lt($sesi->waktu_mulai)) {
-            return response()->json(['message' => 'Ujian belum dimulai'], 403);
-        }
-
         if ($sesi->id_kelas !== $siswa->kelasAktifAssignment?->id_kelas) {
             return response()->json(['message' => 'Unauthorized'], 403);
         }
@@ -1156,14 +1198,30 @@ class SiswaController extends Controller
             return response()->json(['message' => 'Akun terkunci karena pelanggaran. Auto-save diblokir.'], 403);
         }
 
-        // SAFE RETAKE LOGIC:
-        // Jika sudah ada AnalisisDiagnostik (artinya sudah pernah submit ujian ini),
-        // matikan auto-save agar tidak merusak data lama jika siswa batal mengerjakan (menutup browser).
+        $attemptCount = PercobaanCbt::where('id_siswa', $siswa->id_siswa)
+            ->where('id_sesi', $id_sesi)
+            ->count();
+
         $hasAnalisis = AnalisisDiagnostik::where('id_siswa', $siswa->id_siswa)
             ->where('id_sesi', $id_sesi)
             ->exists();
 
-        if ($hasAnalisis && $sesi->boleh_ulang) {
+        $hasSubmittedAttempt = $attemptCount > 0 || $hasAnalisis;
+
+        $aksesSusulan = AksesSusulanCbt::where('id_sesi', $id_sesi)
+            ->where('id_siswa', $siswa->id_siswa)
+            ->first();
+
+        $access = $sesi->resolveAccessForSiswa($attemptCount, $hasSubmittedAttempt, $aksesSusulan, now(), 5);
+
+        if (!$access['can_access']) {
+            return response()->json(['message' => $access['deny_reason']], 403);
+        }
+
+        // SAFE RETAKE LOGIC:
+        // Jika sudah ada AnalisisDiagnostik (artinya sudah pernah submit ujian ini),
+        // matikan auto-save agar tidak merusak data lama jika siswa batal mengerjakan (menutup browser).
+        if ($hasAnalisis && ($sesi->boleh_ulang || $access['is_susulan'])) {
             return response()->json(['message' => 'Auto-save ditangguhkan selama retake untuk melindungi data lama.'], 200);
         }
 
@@ -1241,19 +1299,16 @@ class SiswaController extends Controller
                 ->pluck('id_sesi')
                 ->toArray();
 
+            $allAksesSusulan = AksesSusulanCbt::where('id_siswa', $siswa->id_siswa)
+                ->get()
+                ->keyBy('id_sesi');
+
             $sessions = SesiAsesmen::query()
                 ->with(['kelas', 'mataPelajaran', 'detailSesiSoal.bankSoal'])
                 ->whereIn('id_kelas', $kelasIds)
                 ->latest('waktu_mulai')
                 ->get()
-                ->filter(function (SesiAsesmen $sesi) use ($siswa, $allPercobaan, $analisisSesiIds) {
-                    try {
-                        $isEnded = $sesi->waktu_selesai && \Carbon\Carbon::parse($sesi->waktu_selesai)->isPast();
-                        if ($isEnded) {
-                            return true;
-                        }
-                    } catch (\Throwable) {}
-                    
+                ->filter(function (SesiAsesmen $sesi) use ($siswa, $allPercobaan, $analisisSesiIds, $allAksesSusulan) {
                     if ($allPercobaan->has($sesi->id_sesi) && $allPercobaan->get($sesi->id_sesi)->isNotEmpty()) {
                         return true;
                     }
@@ -1262,9 +1317,20 @@ class SiswaController extends Controller
                         return true;
                     }
 
+                    try {
+                        $akses = $allAksesSusulan->get($sesi->id_sesi);
+                        $effectiveEnd = ($akses && $akses->is_aktif)
+                            ? $akses->waktu_selesai_susulan
+                            : $sesi->waktu_selesai;
+                        $isEnded = $effectiveEnd && \Carbon\Carbon::parse($effectiveEnd)->isPast();
+                        if ($isEnded) {
+                            return true;
+                        }
+                    } catch (\Throwable) {}
+
                     return false;
                 })
-                ->map(function (SesiAsesmen $sesi) use ($siswa, $allPercobaan, $analisisSesiIds) {
+                ->map(function (SesiAsesmen $sesi) use ($siswa, $allPercobaan, $analisisSesiIds, $allAksesSusulan) {
                     $detailIds = $sesi->detailSesiSoal->pluck('id_detail');
                     $jawaban = JawabanSiswa::where('id_siswa', $siswa->id_siswa)
                         ->whereIn('id_detail', $detailIds)
@@ -1284,15 +1350,10 @@ class SiswaController extends Controller
                     $jumlahSoal = $jawaban->count() > 0 ? $jawaban->count() : $fallbackCount;
                     $jumlahDijawab = $jawaban->count();
 
+                    $metodePenilaian = $sesi->normalizedMetodePenilaian();
+
                     if ($percobaanList->isNotEmpty()) {
-                        $highest = $percobaanList->sort(function ($a, $b) {
-                            $skorA = (float) $a->total_skor;
-                            $skorB = (float) $b->total_skor;
-                            if ($skorA == $skorB) {
-                                return $b->percobaan_ke <=> $a->percobaan_ke;
-                            }
-                            return $skorB <=> $skorA;
-                        })->first();
+                        $highest = PercobaanCbt::selectEffectiveAttempt($percobaanList, $metodePenilaian);
 
                         $totalSkor = (float) ($highest?->total_skor ?? 0);
                         $totalBobot = (float) ($highest?->total_bobot ?? $totalBobot);
@@ -1357,6 +1418,8 @@ class SiswaController extends Controller
                         }
                     }
 
+                    $aksesSusulan = $allAksesSusulan->get($sesi->id_sesi);
+
                     return [
                         'id_sesi' => $sesi->id_sesi,
                         'mata_pelajaran' => $sesi->mataPelajaran?->nama_mapel,
@@ -1368,6 +1431,7 @@ class SiswaController extends Controller
                         'durasi_menit' => $sesi->durasi_menit,
                         'boleh_ulang' => (bool) $sesi->boleh_ulang,
                         'maks_percobaan' => $sesi->boleh_ulang ? $sesi->maks_percobaan : null,
+                        'metode_penilaian' => $metodePenilaian,
                         'jumlah_soal' => $jumlahSoal,
                         'jumlah_dijawab' => $jumlahDijawab,
                         'jumlah_benar' => $jumlahBenar,
@@ -1375,10 +1439,14 @@ class SiswaController extends Controller
                         'total_bobot' => round($totalBobot, 2),
                         'jumlah_percobaan' => $jumlahPercobaan,
                         'percobaan_tertinggi' => $percobaanTertinggi,
+                        'percobaan_dipakai' => $percobaanTertinggi,
                         'riwayat_percobaan' => $riwayatPercobaan,
                         'submitted_at' => $submittedAtFinal,
                         'has_analisis' => in_array($sesi->id_sesi, $analisisSesiIds),
                         'has_token' => !empty($sesi->token),
+                        'diikuti_susulan' => (bool) ($aksesSusulan && $aksesSusulan->diikuti_pada !== null),
+                        'diikuti_susulan_pada' => $aksesSusulan?->diikuti_pada,
+                        'catatan_susulan' => $aksesSusulan?->catatan,
                     ];
                 });
 
@@ -1513,16 +1581,10 @@ class SiswaController extends Controller
             ];
         }
 
+        $metodePenilaian = $sesi->normalizedMetodePenilaian();
         $percobaanTertinggi = 1;
         if ($riwayatPercobaanRaw->isNotEmpty()) {
-            $highest = $riwayatPercobaanRaw->sort(function ($a, $b) {
-                $skorA = (float) $a->total_skor;
-                $skorB = (float) $b->total_skor;
-                if ($skorA == $skorB) {
-                    return $b->percobaan_ke <=> $a->percobaan_ke;
-                }
-                return $skorB <=> $skorA;
-            })->first();
+            $highest = PercobaanCbt::selectEffectiveAttempt($riwayatPercobaanRaw, $metodePenilaian);
 
             $totalSkor = (float) $highest->total_skor;
             $totalBobot = (float) $highest->total_bobot;
@@ -1571,6 +1633,7 @@ class SiswaController extends Controller
                 'durasi_menit' => $sesi->durasi_menit,
                 'boleh_ulang' => (bool) $sesi->boleh_ulang,
                 'maks_percobaan' => $sesi->boleh_ulang ? $sesi->maks_percobaan : null,
+                'metode_penilaian' => $metodePenilaian,
                 'tampilkan_kunci' => $sesi->tampilkan_kunci,
                 'acak_opsi' => (bool) $sesi->acak_opsi,
             ],
@@ -1579,6 +1642,7 @@ class SiswaController extends Controller
             'jumlah_benar' => $jumlahBenar,
             'jumlah_soal' => $soalReview->count(),
             'percobaan_tertinggi' => $percobaanTertinggi,
+            'percobaan_dipakai' => $percobaanTertinggi,
             'jumlah_percobaan' => $riwayatPercobaan->count() > 0 ? $riwayatPercobaan->count() : 1,
             'riwayat_percobaan' => $riwayatPercobaan,
             'soal' => $soalReview->values(),

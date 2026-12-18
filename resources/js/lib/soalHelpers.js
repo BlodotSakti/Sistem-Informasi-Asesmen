@@ -524,3 +524,39 @@ export function appendOptionImagesToFormData(formData, jenisSoal, { imageMeta = 
         });
     }
 }
+
+/**
+ * Mengklasifikasikan status satu butir jawaban secara konsisten:
+ * - 'benar': skor_diperoleh >= bobot_nilai (skor penuh)
+ * - 'sebagian': 0 < skor_diperoleh < bobot_nilai (skor parsial pada Mencocokkan, PGK, Esai)
+ * - 'salah': skor_diperoleh <= 0
+ */
+export function classifySoalStatus(item) {
+    const skor = Number(item?.skor_diperoleh ?? 0);
+    const bobot = Number(item?.bobot_nilai ?? 0);
+    const eps = 0.005;
+
+    if (bobot > 0) {
+        if (skor >= bobot - eps) return 'benar';
+        if (skor > eps) return 'sebagian';
+        return 'salah';
+    }
+
+    return item?.is_correct ? 'benar' : 'salah';
+}
+
+/**
+ * Menghitung ringkasan jumlah soal Benar, Sebagian Benar, dan Salah dari daftar detail hasil.
+ */
+export function summarizeSoalStatuses(items) {
+    const counts = { benar: 0, sebagian: 0, salah: 0, total: 0 };
+    if (!Array.isArray(items)) return counts;
+
+    for (const item of items) {
+        const status = classifySoalStatus(item);
+        counts[status] += 1;
+        counts.total += 1;
+    }
+
+    return counts;
+}

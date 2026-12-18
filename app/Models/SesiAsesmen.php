@@ -65,10 +65,12 @@ class SesiAsesmen extends Model
         'target_bobot_total',
         'boleh_ulang',
         'maks_percobaan',
+        'metode_penilaian',
         'tampilkan_kunci',
         'distribusi_paket',
         'acak_soal',
         'acak_opsi',
+        'jumlah_soal_tampil',
         'token',
     ];
 
@@ -83,6 +85,7 @@ class SesiAsesmen extends Model
         'distribusi_paket' => 'boolean',
         'acak_soal' => 'boolean',
         'acak_opsi' => 'boolean',
+        'jumlah_soal_tampil' => 'integer',
     ];
 
     public function kelas(): BelongsTo
@@ -122,6 +125,19 @@ class SesiAsesmen extends Model
         return $this->hasMany(PercobaanCbt::class, 'id_sesi', 'id_sesi');
     }
 
+    public function aksesSusulan(): HasMany
+    {
+        return $this->hasMany(AksesSusulanCbt::class, 'id_sesi', 'id_sesi');
+    }
+
+    /**
+     * Mengembalikan mode pengambilan nilai yang valid ('tertinggi' | 'terbaru').
+     */
+    public function normalizedMetodePenilaian(): string
+    {
+        return $this->metode_penilaian === 'terbaru' ? 'terbaru' : 'tertinggi';
+    }
+
     /**
      * Menentukan apakah siswa sudah mencapai batas maksimal pengerjaan pada sesi ini.
      * - Jika boleh_ulang = false -> maksimal 1x pengerjaan.
@@ -141,6 +157,128 @@ class SesiAsesmen extends Model
         }
 
         return false;
+    }
+
+    /**
+     * Sumber kebenaran terpusat untuk menentukan hak akses, jendela waktu efektif,
+     * serta batas percobaan efektif seorang siswa pada sesi CBT ini (termasuk akses susulan).
+     *
+     * @return array{
+     *   is_susulan: bool,
+     *   has_riwayat_susulan: bool,
+     *   effective_waktu_mulai: \Illuminate\Support\Carbon|null,
+     *   effective_waktu_selesai: \Illuminate\Support\Carbon|null,
+     *   status_waktu: string,
+     *   effective_maks_percobaan: int|null,
+     *   effective_attempts: int,
+     *   batas_percobaan_tercapai: bool,
+     *   sisa_percobaan: int|null,
+     *   can_access: bool,
+     *   deny_code: string|null,
+     *   deny_reason: string|null
+     * }
+     */
+    public function resolveAccessForSiswa(
+        int $attemptCount,
+        bool $hasSubmittedAttempt = false,
+        ?AksesSusulanCbt $aksesSusulan = null,
+        ?\Illuminate\Support\Carbon $now = null,
+        int $graceMinutes = 0
+    ): array {
+        $now = $now ?? now();
+        $effectiveAttempts = max($attemptCount, $hasSubmittedAttempt ? 1 : 0);
+        $hasActiveSusulan = $aksesSusulan !== null && (bool) $aksesSusulan->is_aktif;
+        $hasRiwayatSusulan = $aksesSusulan !== null && $aksesSusulan->diikuti_pada !== null;
+
+        if ($hasActiveSusulan) {
+            $effectiveMulai = $aksesSusulan->waktu_mulai_susulan;
+            $effectiveSelesai = $aksesSusulan->waktu_selesai_susulan;
+
+            $percobaanAwal = max(0, (int) $aksesSusulan->percobaan_awal);
+            $modeKuota = (string) ($aksesSusulan->mode_kuota ?: 'batasi');
+            $kuotaSusulan = max(1, (int) ($aksesSusulan->kuota_percobaan_susulan ?: 1));
+
+            if ($modeKuota === 'ikuti_sesi') {
+                if ($percobaanAwal === 0) {
+                    if (!$this->boleh_ulang) {
+                        $effectiveMaks = 1;
+                    } elseif ($this->maks_percobaan !== null && $this->maks_percobaan > 0) {
+                        $effectiveMaks = (int) $this->maks_percobaan;
+                    } else {
+                        $effectiveMaks = null;
+                    }
+                } else {
+                    if ($this->boleh_ulang && ($this->maks_percobaan === null || $this->maks_percobaan <= 0)) {
+                        $effectiveMaks = null;
+                    } elseif ($this->boleh_ulang && $this->maks_percobaan > $percobaanAwal) {
+                        $effectiveMaks = (int) $this->maks_percobaan;
+                    } else {
+                        $effectiveMaks = $percobaanAwal + $kuotaSusulan;
+                    }
+                }
+            } else {
+                $effectiveMaks = $percobaanAwal + $kuotaSusulan;
+            }
+        } else {
+            $effectiveMulai = $this->waktu_mulai;
+            $effectiveSelesai = $this->waktu_selesai;
+
+            if (!$this->boleh_ulang) {
+                $effectiveMaks = 1;
+            } elseif ($this->maks_percobaan !== null && $this->maks_percobaan > 0) {
+                $effectiveMaks = (int) $this->maks_percobaan;
+            } else {
+                $effectiveMaks = null;
+            }
+        }
+
+        $batasTercapai = $effectiveMaks !== null && $effectiveAttempts >= $effectiveMaks;
+        $sisaPercobaan = $effectiveMaks === null ? null : max(0, $effectiveMaks - $effectiveAttempts);
+
+        $isBeforeStart = $effectiveMulai !== null && $now->lt($effectiveMulai);
+        $endWithGrace = $effectiveSelesai?->copy()->addMinutes(max(0, $graceMinutes));
+        $isAfterEnd = $endWithGrace !== null && $now->gt($endWithGrace);
+
+        $statusWaktu = $isBeforeStart ? 'belum_mulai' : ($isAfterEnd ? 'berakhir' : 'aktif');
+
+        $denyCode = null;
+        $denyReason = null;
+
+        if ($batasTercapai) {
+            $denyCode = 'sudah_dikerjakan';
+            if ($hasActiveSusulan) {
+                $denyReason = "Batas pengerjaan ujian susulan ({$effectiveMaks}x percobaan) telah tercapai.";
+            } elseif ($this->boleh_ulang && $this->maks_percobaan !== null && $this->maks_percobaan > 0) {
+                $denyReason = "Batas maksimal pengerjaan ulang ({$this->maks_percobaan}x percobaan) telah tercapai.";
+            } else {
+                $denyReason = 'Anda sudah menyelesaikan CBT ini dan sesi ini tidak mengizinkan pengerjaan ulang.';
+            }
+        } elseif ($isBeforeStart) {
+            $denyCode = 'belum_mulai';
+            $denyReason = $hasActiveSusulan
+                ? 'Ujian susulan belum dimulai.'
+                : 'Ujian belum dimulai.';
+        } elseif ($isAfterEnd) {
+            $denyCode = 'waktu_habis';
+            $denyReason = $hasActiveSusulan
+                ? 'Waktu ujian susulan telah berakhir.'
+                : 'Waktu ujian telah berakhir.';
+        }
+
+        return [
+            'is_susulan' => $hasActiveSusulan,
+            'has_riwayat_susulan' => $hasRiwayatSusulan,
+            'effective_waktu_mulai' => $effectiveMulai,
+            'effective_waktu_selesai' => $effectiveSelesai,
+            'status_waktu' => $statusWaktu,
+            'effective_maks_percobaan' => $effectiveMaks,
+            'effective_attempts' => $effectiveAttempts,
+            'batas_percobaan_tercapai' => $batasTercapai,
+            'sisa_percobaan' => $sisaPercobaan,
+            'can_access' => $denyCode === null,
+            'deny_code' => $denyCode,
+            'deny_reason' => $denyReason,
+        ];
     }
 
     /**
@@ -187,7 +325,11 @@ class SesiAsesmen extends Model
             }
         }
 
-        if ($this->acak_soal && $selectedDetails->count() > 1) {
+        $subsetCount = ($this->jumlah_soal_tampil !== null && $this->jumlah_soal_tampil > 0 && $this->jumlah_soal_tampil < $selectedDetails->count())
+            ? (int) $this->jumlah_soal_tampil
+            : null;
+
+        if (($this->acak_soal || $subsetCount !== null) && $selectedDetails->count() > 1) {
             // Gunakan SHA-256 (non-linear) bukan CRC32 agar siswa dengan ID berurutan
             // tidak menghasilkan pola XOR konstan yang membuat urutan soal identik.
             $selectedDetails = $selectedDetails->sortBy(function ($detail) use ($idSiswa, $attemptIndex) {
@@ -195,10 +337,14 @@ class SesiAsesmen extends Model
             }, SORT_STRING)->values();
         }
 
+        if ($subsetCount !== null) {
+            $selectedDetails = $selectedDetails->take($subsetCount)->values();
+        }
+
         return [
             'paket_aktif' => $assignedPackage,
             'details' => $selectedDetails,
-            'total_bobot' => (float) $selectedDetails->sum('bobot_nilai'),
+            'total_bobot' => round((float) $selectedDetails->sum('bobot_nilai'), 2),
         ];
     }
 
@@ -321,7 +467,8 @@ class SesiAsesmen extends Model
 
     /**
      * Menghitung total bobot efektif per siswa untuk sesi ini.
-     * Jika distribusi_paket aktif dan terdapat >1 paket, mengembalikan total bobot per paket.
+     * - Jika distribusi_paket aktif (>1 paket), menghitung per paket.
+     * - Jika jumlah_soal_tampil aktif (< jumlah soal pool), menghitung total bobot untuk N soal tampil.
      */
     public function effectiveTotalBobot(): float
     {
@@ -329,18 +476,28 @@ class SesiAsesmen extends Model
             $this->loadMissing('detailSesiSoal.bankSoal');
         }
 
+        $pool = $this->detailSesiSoal->filter(fn ($d) => $d->bankSoal !== null)->values();
+
         if ($this->distribusi_paket) {
-            $allDetails = $this->detailSesiSoal->filter(fn ($d) => $d->bankSoal !== null);
-            $grouped = $allDetails->groupBy(fn ($d) => trim((string) ($d->bankSoal?->paket_soal ?? '')));
+            $grouped = $pool->groupBy(fn ($d) => trim((string) ($d->bankSoal?->paket_soal ?? '')));
             $namedGroups = $grouped->filter(fn ($items, $key) => $key !== '');
-            $umumSum = (float) $grouped->get('', collect())->sum('bobot_nilai');
+            $umumItems = $grouped->get('', collect());
 
             if ($namedGroups->count() > 1) {
-                $firstPkgSum = (float) $namedGroups->first()->sum('bobot_nilai');
-                return round($firstPkgSum + $umumSum, 2);
+                $pool = $namedGroups->first()->concat($umumItems)->values();
             }
         }
 
-        return round((float) $this->detailSesiSoal->sum('bobot_nilai'), 2);
+        $poolCount = $pool->count();
+        if ($poolCount === 0) {
+            return round((float) $this->detailSesiSoal->sum('bobot_nilai'), 2);
+        }
+
+        $poolSum = (float) $pool->sum('bobot_nilai');
+        if ($this->jumlah_soal_tampil !== null && $this->jumlah_soal_tampil > 0 && $this->jumlah_soal_tampil < $poolCount) {
+            return round(($poolSum / $poolCount) * (int) $this->jumlah_soal_tampil, 2);
+        }
+
+        return round($poolSum, 2);
     }
 }

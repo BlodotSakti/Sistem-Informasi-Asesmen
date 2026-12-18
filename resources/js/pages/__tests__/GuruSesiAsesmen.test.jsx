@@ -601,4 +601,161 @@ describe('Guru Bank Soal & Jadwal CBT Pages', () => {
         await userEvent.click(toggleRetake);
         expect(screen.getByLabelText(/Batas Maksimal Pengerjaan/i)).toHaveValue(null);
     });
+
+    it('shows metode_penilaian selector when Boleh Dikerjakan Ulang is enabled and renders Terbaru badge in Detail Sesi', async () => {
+        apiFetch.mockImplementation((url) => {
+            if (url === '/api/guru/sesi-asesmen/1/detail') {
+                return Promise.resolve({
+                    sesi: {
+                        id_sesi: 1,
+                        mata_pelajaran: 'Matematika',
+                        kelas: 'Kelas 10A',
+                        jenis_asesmen: 'ujian',
+                        tipe_soal: 'Ujian Tengah Semester',
+                        waktu_mulai: '2026-06-10T08:00:00Z',
+                        durasi_menit: 60,
+                        boleh_ulang: true,
+                        maks_percobaan: 3,
+                        metode_penilaian: 'terbaru',
+                        can_manage: true,
+                    },
+                    soal: [
+                        {
+                            id_detail: 101,
+                            id_soal: 1,
+                            isi_soal: 'Berapa 1+1?',
+                            jenis_soal: 'pilihan_ganda',
+                            opsi_jawaban: ['1', '2'],
+                            kunci_jawaban: '2',
+                            bobot_nilai: 100,
+                        },
+                    ],
+                    total_bobot: 100,
+                    statistik: {
+                        total_siswa: 1,
+                        sudah_mengerjakan: 1,
+                        belum_mengerjakan: 0,
+                        rata_rata_skor: 40,
+                        skor_tertinggi: 40,
+                        skor_terendah: 40,
+                    },
+                    siswa: [
+                        {
+                            id_siswa: 5,
+                            nama_lengkap: 'Siti Retake',
+                            nisn: '0099',
+                            status: 'sudah',
+                            is_locked: false,
+                            perlu_validasi: false,
+                            total_skor: 40,
+                            total_bobot_siswa: 100,
+                            jumlah_soal_siswa: 1,
+                            jumlah_benar: 0,
+                            jumlah_percobaan: 2,
+                            percobaan_tertinggi: 2,
+                            percobaan_dipakai: 2,
+                            riwayat_percobaan: [
+                                { percobaan_ke: 1, total_skor: 90, total_bobot: 100, jumlah_soal: 1, jumlah_benar: 1, jumlah_salah: 0 },
+                                { percobaan_ke: 2, total_skor: 40, total_bobot: 100, jumlah_soal: 1, jumlah_benar: 0, jumlah_salah: 1 },
+                            ],
+                            detail_jawaban: [
+                                { id_detail: 101, jawaban_siswa: '1', is_correct: false, skor_diperoleh: 40 },
+                            ],
+                        },
+                    ],
+                });
+            }
+            if (url === '/api/guru/sesi-asesmen/1/log-pelanggaran') {
+                return Promise.resolve([]);
+            }
+            return Promise.resolve({});
+        });
+
+        render(<GuruJadwalCbtPage session={mockSession} onLogout={() => {}} />);
+
+        // 1. Cek radio Pengambilan Nilai Akhir di modal Buat Jadwal CBT
+        await userEvent.click(screen.getAllByRole('button', { name: /\+ Buat Jadwal CBT/i })[0]);
+        expect(screen.queryByRole('radiogroup', { name: /Pengambilan Nilai Akhir/i })).not.toBeInTheDocument();
+
+        const toggleRetake = screen.getByRole('switch', { name: /Boleh Dikerjakan Ulang/i });
+        await userEvent.click(toggleRetake);
+
+        const radioTertinggi = screen.getByRole('radio', { name: /Nilai Tertinggi/i });
+        const radioTerbaru = screen.getByRole('radio', { name: /Nilai Terbaru/i });
+        expect(radioTertinggi).toHaveAttribute('aria-checked', 'true');
+        expect(radioTerbaru).toHaveAttribute('aria-checked', 'false');
+
+        await userEvent.click(radioTerbaru);
+        expect(radioTerbaru).toHaveAttribute('aria-checked', 'true');
+        expect(radioTertinggi).toHaveAttribute('aria-checked', 'false');
+
+        // Tutup modal form lalu buka Detail Sesi
+        await userEvent.click(screen.getByRole('button', { name: /Batal/i }));
+        await userEvent.click(screen.getAllByTitle('Detail')[0]);
+
+        await waitFor(() => {
+            expect(screen.getByText('Siti Retake')).toBeInTheDocument();
+        });
+
+        // Badge di kolom skor menunjukkan "Terbaru" dan P2 mendapat bintang (★)
+        expect(screen.getByText('Terbaru')).toBeInTheDocument();
+        expect(screen.getByText('P2: 40 ★')).toBeInTheDocument();
+        expect(screen.getByText('P1: 90')).toBeInTheDocument();
+
+        // Buka rincian jawaban -> kartu percobaan menampilkan "🕒 Terbaru (Digunakan)"
+        await userEvent.click(screen.getByRole('button', { name: /Lihat Jawaban/i }));
+        expect(screen.getByText(/🕒 Terbaru \(Digunakan\)/i)).toBeInTheDocument();
+        expect(screen.getByText(/Nilai Terbaru \(Digunakan\)/i)).toBeInTheDocument();
+    });
+
+    it('calculates per-student subset weights automatically when jumlah_soal_tampil is set', async () => {
+        const fourQuestions = [1, 2, 3, 4].map((num) => ({
+            id_soal: num,
+            id_mapel: 1,
+            isi_soal: `Soal Pool ${num}`,
+            topik_materi: 'Aljabar',
+            level_kognitif: 'C2',
+            jenis_soal: 'pilihan_ganda',
+            kunci_jawaban: 'A',
+            opsi_jawaban: ['A', 'B'],
+            mata_pelajaran: { nama_mapel: 'Matematika', nama_lengkap: 'Matematika (X)' },
+        }));
+
+        apiFetch.mockImplementation((url) => {
+            if (url === '/api/guru/bank-soal-shared/1') {
+                return Promise.resolve(fourQuestions);
+            }
+            return Promise.resolve({});
+        });
+
+        render(<GuruJadwalCbtPage session={mockSession} onLogout={() => {}} />);
+
+        await userEvent.click(screen.getAllByRole('button', { name: /\+ Buat Jadwal CBT/i })[0]);
+
+        // Pilih Mata Pelajaran untuk memuat 4 soal dari shared bank soal
+        const mapelSelect = screen.getByRole('combobox', { name: /Mata Pelajaran/i });
+        await userEvent.click(mapelSelect);
+        await userEvent.click(screen.getByRole('option', { name: /Matematika \(X\)/i }));
+
+        await waitFor(() => {
+            expect(screen.getByText('Soal Pool 4')).toBeInTheDocument();
+        });
+
+        // Pilih semua 4 soal
+        await userEvent.click(screen.getByRole('button', { name: /Pilih Semua Tampilan Ini \(4\)/i }));
+
+        // Atur jumlah soal tampil acak = 2 dari 4 soal -> bobot tiap soal otomatis menjadi 50 (100 / 2)
+        const subsetInput = screen.getByLabelText(/Penarikan Acak Subset Soal/i);
+        await userEvent.type(subsetInput, '2');
+
+        await waitFor(() => {
+            expect(screen.getByTestId('bobot-subset-summary')).toHaveTextContent('Bobot Per Siswa (2 dari 4 soal): 100 / 100');
+        });
+        expect(screen.getByText(/Tiap siswa akan menerima/i)).toBeInTheDocument();
+
+        // Jika diisi > 4 soal terpilih -> tampil peringatan melebihi pool
+        await userEvent.clear(subsetInput);
+        await userEvent.type(subsetInput, '6');
+        expect(screen.getByText(/melebihi total soal yang dipilih \(4\)/i)).toBeInTheDocument();
+    });
 });

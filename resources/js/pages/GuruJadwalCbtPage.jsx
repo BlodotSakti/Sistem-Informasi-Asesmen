@@ -75,10 +75,12 @@ export default function GuruJadwalCbtPage({ session, onLogout }) {
         target_bobot_total: 100,
         boleh_ulang: false,
         maks_percobaan: '',
+        metode_penilaian: 'tertinggi',
         tampilkan_kunci: true,
         distribusi_paket: false,
         acak_soal: false,
         acak_opsi: false,
+        jumlah_soal_tampil: '',
         token: '',
     });
     const [selectedSoalMap, setSelectedSoalMap] = useState({});
@@ -93,6 +95,132 @@ export default function GuruJadwalCbtPage({ session, onLogout }) {
     const [bankFilterJenis, setBankFilterJenis] = useState('');
     const [bankFilterMedia, setBankFilterMedia] = useState('');
     const [zoomedImageUrl, setZoomedImageUrl] = useState(null);
+    const [susulanModal, setSusulanModal] = useState({
+        isOpen: false,
+        loading: false,
+        revoking: false,
+        singleTarget: null,
+        selectedIds: [],
+        filterMode: 'belum',
+        search: '',
+        waktu_mulai_susulan: '',
+        waktu_selesai_susulan: '',
+        mode_kuota: 'batasi',
+        kuota_percobaan_susulan: 1,
+        catatan: '',
+    });
+
+    const toLocalDateTimeInputValue = (val) => {
+        if (!val) return '';
+        const d = val instanceof Date ? val : new Date(val);
+        if (Number.isNaN(d.getTime())) return '';
+        const pad = (n) => String(n).padStart(2, '0');
+        return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
+    };
+
+    const openSusulanModal = (targetSiswa = null) => {
+        const nowDate = new Date();
+        const durasiMs = Math.max(60, Number(sesiDetailData?.sesi?.durasi_menit || 60)) * 60 * 1000;
+        const defaultEnd = new Date(nowDate.getTime() + Math.max(durasiMs, 2 * 60 * 60 * 1000));
+        const existing = targetSiswa?.akses_susulan || null;
+
+        setSusulanModal({
+            isOpen: true,
+            loading: false,
+            revoking: false,
+            singleTarget: targetSiswa,
+            selectedIds: targetSiswa ? [targetSiswa.id_siswa] : [],
+            filterMode: 'belum',
+            search: '',
+            waktu_mulai_susulan: existing?.waktu_mulai_susulan
+                ? toLocalDateTimeInputValue(existing.waktu_mulai_susulan)
+                : toLocalDateTimeInputValue(nowDate),
+            waktu_selesai_susulan: existing?.waktu_selesai_susulan
+                ? toLocalDateTimeInputValue(existing.waktu_selesai_susulan)
+                : toLocalDateTimeInputValue(defaultEnd),
+            mode_kuota: existing?.mode_kuota || 'batasi',
+            kuota_percobaan_susulan: existing?.kuota_percobaan_susulan || 1,
+            catatan: existing?.catatan || '',
+        });
+    };
+
+    const closeSusulanModal = () => {
+        if (susulanModal.loading || susulanModal.revoking) return;
+        setSusulanModal((prev) => ({ ...prev, isOpen: false }));
+    };
+
+    const toggleSusulanSiswaSelection = (idSiswa) => {
+        setSusulanModal((prev) => {
+            const exists = prev.selectedIds.includes(idSiswa);
+            return {
+                ...prev,
+                selectedIds: exists
+                    ? prev.selectedIds.filter((id) => id !== idSiswa)
+                    : [...prev.selectedIds, idSiswa],
+            };
+        });
+    };
+
+    const handleSaveSusulan = async (e) => {
+        e.preventDefault();
+        if (!sesiDetailData?.sesi?.id_sesi) return;
+
+        if (!susulanModal.selectedIds.length) {
+            showSuccessPopup('Pilih Siswa', 'Pilih minimal satu siswa yang akan dibukakan akses susulan.', 'error');
+            return;
+        }
+        if (!susulanModal.waktu_mulai_susulan || !susulanModal.waktu_selesai_susulan) {
+            showSuccessPopup('Jadwal Belum Lengkap', 'Waktu mulai dan waktu selesai susulan wajib diisi.', 'error');
+            return;
+        }
+        if (new Date(susulanModal.waktu_selesai_susulan) <= new Date(susulanModal.waktu_mulai_susulan)) {
+            showSuccessPopup('Jadwal Tidak Valid', 'Waktu selesai susulan harus lebih besar dari waktu mulai susulan.', 'error');
+            return;
+        }
+
+        setSusulanModal((prev) => ({ ...prev, loading: true }));
+        try {
+            const sesiId = sesiDetailData.sesi.id_sesi;
+            const res = await apiFetch(`/api/guru/sesi-asesmen/${sesiId}/susulan`, session, {
+                method: 'POST',
+                body: JSON.stringify({
+                    siswa_ids: susulanModal.selectedIds,
+                    waktu_mulai_susulan: susulanModal.waktu_mulai_susulan,
+                    waktu_selesai_susulan: susulanModal.waktu_selesai_susulan,
+                    mode_kuota: susulanModal.mode_kuota,
+                    kuota_percobaan_susulan: susulanModal.mode_kuota === 'batasi'
+                        ? Math.max(1, Number(susulanModal.kuota_percobaan_susulan || 1))
+                        : null,
+                    catatan: susulanModal.catatan?.trim() || null,
+                }),
+            });
+            setSusulanModal((prev) => ({ ...prev, isOpen: false, loading: false }));
+            showSuccessPopup('Akses Susulan Disimpan', res.message || 'Akses ujian susulan berhasil disimpan.');
+            await fetchSesiDetail(sesiId);
+            reloadWorkspace();
+        } catch (err) {
+            setSusulanModal((prev) => ({ ...prev, loading: false }));
+            showSuccessPopup('Gagal Menyimpan Susulan', err.message || 'Terjadi kesalahan saat menyimpan akses susulan.', 'error');
+        }
+    };
+
+    const handleRevokeSusulan = async (idSiswa) => {
+        if (!sesiDetailData?.sesi?.id_sesi) return;
+        setSusulanModal((prev) => ({ ...prev, revoking: true }));
+        try {
+            const sesiId = sesiDetailData.sesi.id_sesi;
+            const res = await apiFetch(`/api/guru/sesi-asesmen/${sesiId}/susulan/${idSiswa}`, session, {
+                method: 'DELETE',
+            });
+            setSusulanModal((prev) => ({ ...prev, isOpen: false, revoking: false }));
+            showSuccessPopup('Akses Susulan Ditutup', res.message || 'Akses ujian susulan berhasil dicabut.');
+            await fetchSesiDetail(sesiId);
+            reloadWorkspace();
+        } catch (err) {
+            setSusulanModal((prev) => ({ ...prev, revoking: false }));
+            showSuccessPopup('Gagal Mencabut Akses', err.message || 'Terjadi kesalahan saat mencabut akses susulan.', 'error');
+        }
+    };
 
     const round2 = (num) => Math.round((Number(num) + Number.EPSILON) * 100) / 100;
 
@@ -118,15 +246,25 @@ export default function GuruJadwalCbtPage({ session, onLogout }) {
         return result;
     };
 
-    const computeDistributedBobotMap = (selectedIds, bankList, targetTotal = 100, isMultiPaket = false) => {
+    const computeDistributedBobotMap = (selectedIds, bankList, targetTotal = 100, isMultiPaket = false, subsetCount = null) => {
         const cleanIds = selectedIds.map(id => Number(id)).filter(Boolean);
         if (cleanIds.length === 0) return {};
 
         const target = Number(targetTotal) > 0 ? Number(targetTotal) : 100;
+        const parsedSubset = Number(subsetCount);
         const lookup = {};
         (bankList || []).forEach(s => {
             lookup[Number(s.id_soal)] = (s.paket_soal || '').trim();
         });
+
+        const buildUniformPoolMap = (ids, divisor) => {
+            const perItem = round2(Math.max(0.01, target / divisor));
+            const out = {};
+            ids.forEach(id => {
+                out[id] = perItem;
+            });
+            return out;
+        };
 
         if (isMultiPaket) {
             const namedGroups = {};
@@ -143,6 +281,11 @@ export default function GuruJadwalCbtPage({ session, onLogout }) {
 
             const pkgKeys = Object.keys(namedGroups);
             if (pkgKeys.length > 1) {
+                const avgPkgTotal = Math.round(pkgKeys.reduce((acc, k) => acc + namedGroups[k].length, 0) / pkgKeys.length) + umumIds.length;
+                if (Number.isInteger(parsedSubset) && parsedSubset > 0 && parsedSubset < avgPkgTotal) {
+                    return buildUniformPoolMap(cleanIds, parsedSubset);
+                }
+
                 const nextMap = {};
                 if (umumIds.length === 0) {
                     pkgKeys.forEach(k => {
@@ -160,6 +303,10 @@ export default function GuruJadwalCbtPage({ session, onLogout }) {
                     return nextMap;
                 }
             }
+        }
+
+        if (Number.isInteger(parsedSubset) && parsedSubset > 0 && parsedSubset < cleanIds.length) {
+            return buildUniformPoolMap(cleanIds, parsedSubset);
         }
 
         return divideBobotEvenly(cleanIds, target);
@@ -333,36 +480,49 @@ export default function GuruJadwalCbtPage({ session, onLogout }) {
         const usedNames = new Set();
         const ringkasanPaket = [];
 
+        const jumlahSoalTampilSesi = Number(sesi?.jumlah_soal_tampil || 0);
+        const isSubsetAcakGlobal = jumlahSoalTampilSesi > 0 && jumlahSoalTampilSesi < soal.length;
+
         groups.forEach((group) => {
             const gSoal = group.soal;
             const gSiswa = sortedSiswa.filter((s) => groupOfSiswa(s) === group);
             const judulPaket = isMulti ? ` — ${group.nama.toUpperCase()}` : '';
-            const totalBobot = fmtNum(gSoal.reduce((acc, q) => acc + Number(q.bobot_nilai || 0), 0));
+            const isSubsetInGroup = jumlahSoalTampilSesi > 0 && jumlahSoalTampilSesi < gSoal.length;
+            const poolSum = gSoal.reduce((acc, q) => acc + Number(q.bobot_nilai || 0), 0);
+            const totalBobot = isSubsetInGroup && gSoal.length > 0
+                ? fmtNum((poolSum / gSoal.length) * jumlahSoalTampilSesi)
+                : fmtNum(poolSum);
             const jumlahPg = gSoal.filter((q) => !isEsai(q.jenis_soal)).length;
             const headerSoal = gSoal.map(noLabel);
 
             // --- Sheet Analisis Butir Soal (0 / 1 & teks esai) ---
             const rows = [
                 [`ANALISIS BUTIR SOAL${judulPaket}`],
-                [`${sesi?.mata_pelajaran || '-'} • ${sesi?.kelas || '-'} • ${gSoal.length} soal • ${gSiswa.length} siswa • Total bobot ${totalBobot}`],
-                [isAcak
-                    ? 'Kolom "No." = nomor MASTER soal (sama dengan dokumen Soal PDF). Urutan tampil tiap siswa ada di sheet "Urutan Soal per Siswa".'
+                [`${sesi?.mata_pelajaran || '-'} • ${sesi?.kelas || '-'} • ${isSubsetInGroup ? `Pool ${gSoal.length} soal (tampil ${jumlahSoalTampilSesi} soal acak/siswa)` : `${gSoal.length} soal`} • ${gSiswa.length} siswa • Target bobot ${totalBobot}`],
+                [isAcak || isSubsetInGroup
+                    ? 'Kolom "No." = nomor MASTER soal (sama dengan dokumen Soal PDF). Tanda "-" = soal tidak diujikan ke siswa tsb. Urutan tampil ada di sheet "Urutan Soal per Siswa".'
                     : 'Kolom "No." = nomor soal sesuai dokumen Soal PDF. Isi: 1 = Benar, 0 = Salah, esai berisi teks jawaban siswa.'],
                 [],
-                ['No', 'NISN', 'Nama Siswa', 'Status', ...headerSoal, `Jumlah Benar PG (dari ${jumlahPg})`, 'Total Skor', 'Nilai Maks'],
+                ['No', 'NISN', 'Nama Siswa', 'Status', ...headerSoal, isSubsetInGroup ? 'Jumlah Benar Non-Esai' : `Jumlah Benar PG (dari ${jumlahPg})`, 'Total Skor', 'Nilai Maks'],
             ];
             const benarPerSoal = gSoal.map(() => 0);
+            const diujikanPerSoal = gSoal.map(() => 0);
             const skorList = [];
             let peserta = 0;
 
             gSiswa.forEach((s, i) => {
                 const sudah = s.status === 'sudah';
                 const jm = jawabanMapOf(s);
+                const assignedSet = new Set((s.urutan_soal || []).map(Number));
                 if (sudah) { peserta++; skorList.push(Number(s.total_skor || 0)); }
                 let benarPg = 0;
                 const cells = gSoal.map((q, qIdx) => {
                     if (!sudah) return '';
                     const jawab = jm[q.id_detail];
+                    if (isSubsetInGroup && !jawab && assignedSet.size > 0 && !assignedSet.has(Number(q.id_detail))) {
+                        return '-';
+                    }
+                    diujikanPerSoal[qIdx] += 1;
                     if (isEsai(q.jenis_soal)) {
                         const teks = String(jawab?.jawaban_siswa || '').trim();
                         return teks !== '' ? teks : '-';
@@ -382,10 +542,16 @@ export default function GuruJadwalCbtPage({ session, onLogout }) {
             });
             if (gSiswa.length === 0) rows.push(['', '', '(Belum ada siswa yang mendapat paket ini)']);
 
-            const persen = gSoal.map((q, idx) => (isEsai(q.jenis_soal) || peserta === 0 ? null : Math.round((benarPerSoal[idx] / peserta) * 10000) / 100));
+            const persen = gSoal.map((q, idx) => {
+                const denom = isSubsetInGroup ? diujikanPerSoal[idx] : peserta;
+                return (isEsai(q.jenis_soal) || denom === 0 ? null : Math.round((benarPerSoal[idx] / denom) * 10000) / 100);
+            });
             const kesukaran = (p) => (p === null ? '-' : p > 70 ? 'Mudah' : p >= 30 ? 'Sedang' : 'Sukar');
             rows.push([]);
             rows.push(['', '', 'Bobot Soal', '', ...gSoal.map((q) => fmtNum(q.bobot_nilai)), '', totalBobot, '']);
+            if (isSubsetInGroup) {
+                rows.push(['', '', 'Jumlah Siswa Mendapat Soal', '', ...gSoal.map((_, idx) => diujikanPerSoal[idx]), '', '', '']);
+            }
             rows.push(['', '', 'Jumlah Siswa Benar', '', ...gSoal.map((q, idx) => (isEsai(q.jenis_soal) ? '-' : benarPerSoal[idx])), '', '', '']);
             rows.push(['', '', 'Persentase Benar (%)', '', ...persen.map((p) => (p === null ? '-' : p)), '', '', '']);
             rows.push(['', '', 'Tingkat Kesukaran', '', ...persen.map(kesukaran), '', '', '']);
@@ -405,16 +571,23 @@ export default function GuruJadwalCbtPage({ session, onLogout }) {
             // --- Sheet Pilihan Jawaban Siswa ---
             const rows2 = [
                 [`PILIHAN JAWABAN SISWA${judulPaket}`],
-                ['Format: huruf opsi + teks jawaban. ✓ = Benar, ✗ = Salah. Kolom "No." mengikuti nomor soal pada dokumen Soal PDF.'],
+                ['Format: huruf opsi + teks jawaban. ✓ = Benar, ✗ = Salah, "-" = soal tidak muncul pada siswa tsb. Kolom "No." mengikuti dokumen Soal PDF.'],
                 [],
                 ['No', 'NISN', 'Nama Siswa', 'Status', ...headerSoal, 'Total Skor'],
             ];
             gSiswa.forEach((s, i) => {
                 const sudah = s.status === 'sudah';
                 const jm = jawabanMapOf(s);
+                const assignedSet = new Set((s.urutan_soal || []).map(Number));
                 rows2.push([
                     i + 1, s.nisn || '', s.nama_lengkap || '', sudah ? 'Sudah' : 'Belum Mengerjakan',
-                    ...gSoal.map((q) => (sudah ? formatOpsiTerpilih(q, jm[q.id_detail]) : '')),
+                    ...gSoal.map((q) => {
+                        if (!sudah) return '';
+                        if (isSubsetInGroup && !jm[q.id_detail] && assignedSet.size > 0 && !assignedSet.has(Number(q.id_detail))) {
+                            return '-';
+                        }
+                        return formatOpsiTerpilih(q, jm[q.id_detail]);
+                    }),
                     sudah ? fmtNum(s.total_skor) : '',
                 ]);
             });
@@ -457,10 +630,14 @@ export default function GuruJadwalCbtPage({ session, onLogout }) {
         const wsK = XLSX.utils.aoa_to_sheet(kunciRows);
         wsK['!cols'] = [{ wch: 5 }, { wch: 22 }, { wch: 14 }, { wch: 70 }, { wch: 40 }, { wch: 9 }, { wch: 28 }];
 
-        // --- Sheet Urutan Soal per Siswa (hanya jika acak aktif) ---
+        // --- Sheet Urutan Soal per Siswa (jika acak soal atau subset acak aktif) ---
         let wsU = null;
-        if (isAcak) {
-            const maxLen = Math.max(1, ...groups.map((g) => g.soal.length));
+        if (isAcak || isSubsetAcakGlobal) {
+            const maxLen = Math.max(
+                1,
+                ...sortedSiswa.map((s) => (s.urutan_soal || []).length),
+                isSubsetAcakGlobal ? jumlahSoalTampilSesi : Math.max(1, ...groups.map((g) => g.soal.length))
+            );
             const rowsU = [
                 ['URUTAN SOAL YANG TAMPIL DI LAYAR TIAP SISWA'],
                 ['Contoh: "Urutan 1 = No.3" artinya soal pertama yang dilihat siswa adalah soal nomor 3 pada dokumen Soal PDF / sheet Analisis' + (isMulti ? ' paket siswa tersebut.' : '.')],
@@ -497,6 +674,7 @@ export default function GuruJadwalCbtPage({ session, onLogout }) {
             ['Waktu Mulai', tanggal],
             ['Mode Paket Soal', isMulti ? `Multi-Paket Otomatis (${groups.map((g) => g.nama).join(', ')}) — tiap siswa mendapat 1 paket` : 'Satu set soal untuk semua siswa'],
             ['Acak Urutan Soal', isAcak ? 'Ya — urutan tampil berbeda tiap siswa' : 'Tidak'],
+            ['Penarikan Acak Subset Soal', isSubsetAcakGlobal ? `Ya — ${jumlahSoalTampilSesi} soal acak per siswa dari pool ${soal.length} soal` : 'Tidak (tampilkan semua soal)'],
             ['Acak Opsi Jawaban', sesi?.acak_opsi ? 'Ya — urutan pilihan jawaban berbeda tiap siswa' : 'Tidak'],
             ['Total Siswa', sortedSiswa.length],
             [],
@@ -695,7 +873,7 @@ export default function GuruJadwalCbtPage({ session, onLogout }) {
                         });
                     }
 
-                    const nextPercobaanTertinggi = res.percobaan_tertinggi ?? s.percobaan_tertinggi ?? 1;
+                    const nextPercobaanTertinggi = res.percobaan_dipakai ?? res.percobaan_tertinggi ?? s.percobaan_dipakai ?? s.percobaan_tertinggi ?? 1;
                     const highestAttempt = Array.isArray(nextRiwayat)
                         ? nextRiwayat.find((p) => p.percobaan_ke === nextPercobaanTertinggi)
                         : null;
@@ -743,6 +921,7 @@ export default function GuruJadwalCbtPage({ session, onLogout }) {
                         total_skor: updatedTotalSkor,
                         jumlah_benar: nextJumlahBenar,
                         percobaan_tertinggi: nextPercobaanTertinggi,
+                        percobaan_dipakai: nextPercobaanTertinggi,
                         riwayat_percobaan: nextRiwayat,
                         detail_jawaban: nextDetailJawaban,
                         jawaban_terpakai: nextJawabanTerpakai,
@@ -912,6 +1091,18 @@ export default function GuruJadwalCbtPage({ session, onLogout }) {
                 }
             }
 
+            if (sesiForm.jumlah_soal_tampil !== '' && sesiForm.jumlah_soal_tampil !== null) {
+                const parsedTampil = Number(sesiForm.jumlah_soal_tampil);
+                if (!Number.isInteger(parsedTampil) || parsedTampil < 1 || parsedTampil > soalArr.length) {
+                    showSuccessPopup(
+                        'Validasi Gagal',
+                        `Jumlah soal tampil acak harus berupa angka bulat antara 1 sampai ${soalArr.length} (atau kosongkan untuk menampilkan semua soal).`,
+                        'error'
+                    );
+                    return;
+                }
+            }
+
             const isEditing = editingSesiId !== null;
 
             await apiFetch(isEditing ? `/api/guru/sesi-asesmen/${editingSesiId}` : '/api/guru/sesi-asesmen', session, {
@@ -930,10 +1121,14 @@ export default function GuruJadwalCbtPage({ session, onLogout }) {
                     maks_percobaan: sesiForm.boleh_ulang && sesiForm.maks_percobaan !== '' && sesiForm.maks_percobaan !== null
                         ? Number(sesiForm.maks_percobaan)
                         : null,
+                    metode_penilaian: sesiForm.boleh_ulang ? (sesiForm.metode_penilaian === 'terbaru' ? 'terbaru' : 'tertinggi') : 'tertinggi',
                     tampilkan_kunci: sesiForm.tampilkan_kunci,
                     distribusi_paket: !!sesiForm.distribusi_paket,
                     acak_soal: !!sesiForm.acak_soal,
                     acak_opsi: !!sesiForm.acak_opsi,
+                    jumlah_soal_tampil: sesiForm.jumlah_soal_tampil !== '' && sesiForm.jumlah_soal_tampil !== null && Number(sesiForm.jumlah_soal_tampil) < soalArr.length
+                        ? Number(sesiForm.jumlah_soal_tampil)
+                        : null,
                     token: sesiForm.token,
                     soal: soalArr,
                 }),
@@ -945,7 +1140,7 @@ export default function GuruJadwalCbtPage({ session, onLogout }) {
             setSelectedSoalMap({});
             setAutoDistributeBobot(true);
             setSesiForm({
-                id_kelas: '', id_mapel: '', tipe_soal: '', jenis_asesmen: 'ujian', waktu_mulai: '', waktu_selesai: '', durasi_menit: 60, target_bobot_total: 100, boleh_ulang: false, maks_percobaan: '', tampilkan_kunci: true, distribusi_paket: false, acak_soal: false, acak_opsi: false, token: ''
+                id_kelas: '', id_mapel: '', tipe_soal: '', jenis_asesmen: 'ujian', waktu_mulai: '', waktu_selesai: '', durasi_menit: 60, target_bobot_total: 100, boleh_ulang: false, maks_percobaan: '', metode_penilaian: 'tertinggi', tampilkan_kunci: true, distribusi_paket: false, acak_soal: false, acak_opsi: false, jumlah_soal_tampil: '', token: ''
             });
             setBankSearch('');
             setBankFilterPaket('');
@@ -971,10 +1166,12 @@ export default function GuruJadwalCbtPage({ session, onLogout }) {
             target_bobot_total: item.target_bobot_total ? Number(item.target_bobot_total) : 100,
             boleh_ulang: !!item.boleh_ulang,
             maks_percobaan: item.boleh_ulang && item.maks_percobaan ? String(item.maks_percobaan) : '',
+            metode_penilaian: item.boleh_ulang && item.metode_penilaian === 'terbaru' ? 'terbaru' : 'tertinggi',
             tampilkan_kunci: item.tampilkan_kunci !== undefined ? !!item.tampilkan_kunci : true,
             distribusi_paket: !!item.distribusi_paket,
             acak_soal: !!item.acak_soal,
             acak_opsi: !!item.acak_opsi,
+            jumlah_soal_tampil: item.jumlah_soal_tampil ? String(item.jumlah_soal_tampil) : '',
             token: item.token || '',
         });
 
@@ -1114,7 +1311,11 @@ export default function GuruJadwalCbtPage({ session, onLogout }) {
         }
         
         if (detailSiswaStatus) {
-            list = list.filter(sw => sw.status === detailSiswaStatus);
+            if (detailSiswaStatus === 'susulan') {
+                list = list.filter(sw => Boolean(sw.akses_susulan));
+            } else {
+                list = list.filter(sw => sw.status === detailSiswaStatus);
+            }
         }
         
         if (detailSiswaSort) {
@@ -1158,7 +1359,7 @@ export default function GuruJadwalCbtPage({ session, onLogout }) {
                                             setSelectedSoalMap({});
                                             setAutoDistributeBobot(true);
                                             setSesiForm({
-                                                id_kelas: '', id_mapel: '', tipe_soal: '', jenis_asesmen: 'ujian', waktu_mulai: '', waktu_selesai: '', durasi_menit: 60, target_bobot_total: 100, boleh_ulang: false, maks_percobaan: '', tampilkan_kunci: true, distribusi_paket: false, acak_soal: false, acak_opsi: false, token: ''
+                                                id_kelas: '', id_mapel: '', tipe_soal: '', jenis_asesmen: 'ujian', waktu_mulai: '', waktu_selesai: '', durasi_menit: 60, target_bobot_total: 100, boleh_ulang: false, maks_percobaan: '', metode_penilaian: 'tertinggi', tampilkan_kunci: true, distribusi_paket: false, acak_soal: false, acak_opsi: false, jumlah_soal_tampil: '', token: ''
                                             });
                                             setIsSesiModalOpen(true);
                                         }}
@@ -1235,7 +1436,7 @@ export default function GuruJadwalCbtPage({ session, onLogout }) {
                                     setSelectedSoalMap({});
                                     setAutoDistributeBobot(true);
                                     setSesiForm({
-                                        id_kelas: '', id_mapel: '', tipe_soal: '', jenis_asesmen: 'ujian', waktu_mulai: '', waktu_selesai: '', durasi_menit: 60, target_bobot_total: 100, boleh_ulang: false, maks_percobaan: '', tampilkan_kunci: true, distribusi_paket: false, acak_soal: false, token: ''
+                                        id_kelas: '', id_mapel: '', tipe_soal: '', jenis_asesmen: 'ujian', waktu_mulai: '', waktu_selesai: '', durasi_menit: 60, target_bobot_total: 100, boleh_ulang: false, maks_percobaan: '', metode_penilaian: 'tertinggi', tampilkan_kunci: true, distribusi_paket: false, acak_soal: false, acak_opsi: false, jumlah_soal_tampil: '', token: ''
                                     });
                                     setIsSesiModalOpen(true);
                                 }}
@@ -1291,6 +1492,21 @@ export default function GuruJadwalCbtPage({ session, onLogout }) {
                                                         ⚠️ {sesiUnvalidatedCount} Belum Divalidasi
                                                     </span>
                                                 )}
+                                                {Number(item.susulan_aktif_count || 0) > 0 && (
+                                                    <span className="mt-1.5 ml-1 inline-flex items-center gap-1 rounded-full border border-violet-200 bg-violet-50 px-2.5 py-0.5 text-[10px] font-bold text-violet-700 whitespace-nowrap">
+                                                        📌 {item.susulan_aktif_count} Susulan Aktif
+                                                    </span>
+                                                )}
+                                                {Number(item.susulan_aktif_count || 0) === 0 && Number(item.susulan_diikuti_count || 0) > 0 && (
+                                                    <span className="mt-1.5 ml-1 inline-flex items-center gap-1 rounded-full border border-indigo-200 bg-indigo-50 px-2.5 py-0.5 text-[10px] font-bold text-indigo-700 whitespace-nowrap">
+                                                        📌 {item.susulan_diikuti_count} Ikut Susulan
+                                                    </span>
+                                                )}
+                                                {Number(item.jumlah_soal_tampil || 0) > 0 && (
+                                                    <span className="mt-1.5 ml-1 inline-flex items-center gap-1 rounded-full border border-teal-200 bg-teal-50 px-2.5 py-0.5 text-[10px] font-bold text-teal-800 whitespace-nowrap">
+                                                        🎲 {item.jumlah_soal_tampil}/{item.detail_sesi_soal?.length || '?'} Soal Acak
+                                                    </span>
+                                                )}
                                             </td>
                                             <td className="px-5 py-4 text-slate-600">{item.kelas?.nama_kelas}</td>
                                             <td className="px-5 py-4 text-slate-600">{item.mata_pelajaran?.nama_lengkap || item.mata_pelajaran?.nama_mapel}</td>
@@ -1305,9 +1521,18 @@ export default function GuruJadwalCbtPage({ session, onLogout }) {
                                         <td className="px-5 py-4 text-slate-600">{item.durasi_menit} mnt</td>
                                         <td className="px-5 py-4 text-center">
                                             {item.boleh_ulang ? (
-                                                <span className="inline-flex items-center rounded-full bg-primary/5 px-2.5 py-0.5 text-xs font-semibold text-primary whitespace-nowrap">
-                                                    {item.maks_percobaan ? `Maks. ${item.maks_percobaan}x` : 'Boleh (∞)'}
-                                                </span>
+                                                <div className="inline-flex flex-col items-center gap-1">
+                                                    <span className="inline-flex items-center rounded-full bg-primary/5 px-2.5 py-0.5 text-xs font-semibold text-primary whitespace-nowrap">
+                                                        {item.maks_percobaan ? `Maks. ${item.maks_percobaan}x` : 'Boleh (∞)'}
+                                                    </span>
+                                                    <span className={`inline-flex items-center rounded-full px-2 py-0.5 text-[10px] font-bold border whitespace-nowrap ${
+                                                        item.metode_penilaian === 'terbaru'
+                                                            ? 'bg-sky-50 text-sky-700 border-sky-200'
+                                                            : 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                                                    }`}>
+                                                        {item.metode_penilaian === 'terbaru' ? '🕒 Nilai Terbaru' : '🏆 Nilai Tertinggi'}
+                                                    </span>
+                                                </div>
                                             ) : (
                                                 <span className="inline-flex items-center rounded-full bg-slate-100 px-2.5 py-0.5 text-xs font-semibold text-slate-500">Sekali</span>
                                             )}
@@ -1397,16 +1622,34 @@ export default function GuruJadwalCbtPage({ session, onLogout }) {
                                                         <div className="max-w-xl">
                                                             <p className="text-sm font-bold text-slate-800">Unduh Dokumen Sesi</p>
                                                             <p className="text-xs text-slate-500">Cetak soal untuk pembahasan di kelas, atau unduh analisis jawaban per soal (1 = benar, 0 = salah, esai berisi jawaban siswa).</p>
-                                                            {(sesiDetailData.sesi?.multi_paket_aktif || sesiDetailData.sesi?.acak_soal) && (
+                                                            {(sesiDetailData.sesi?.multi_paket_aktif || sesiDetailData.sesi?.acak_soal || (Number(sesiDetailData.sesi?.jumlah_soal_tampil || 0) > 0 && Number(sesiDetailData.sesi.jumlah_soal_tampil) < sesiDetailData.soal.length)) && (
                                                                 <p className="mt-1.5 text-[11px] leading-relaxed text-indigo-700 break-words">
                                                                     {sesiDetailData.sesi?.multi_paket_aktif && <>📦 Dokumen dipisah per paket ({(sesiDetailData.sesi?.paket_groups || []).map((g) => g.nama).join(', ')}). </>}
-                                                                    {sesiDetailData.sesi?.acak_soal && <>🔀 Nomor soal = nomor master; urutan tampil tiap siswa ada di sheet "Urutan Soal per Siswa".</>}
+                                                                    {Number(sesiDetailData.sesi?.jumlah_soal_tampil || 0) > 0 && Number(sesiDetailData.sesi.jumlah_soal_tampil) < sesiDetailData.soal.length && (
+                                                                        <>🎲 Setiap siswa mengerjakan <strong>{sesiDetailData.sesi.jumlah_soal_tampil} soal acak</strong> dari pool {sesiDetailData.soal.length} soal; soal yang tidak muncul ditandai "-" di Excel. </>
+                                                                    )}
+                                                                    {(sesiDetailData.sesi?.acak_soal || (Number(sesiDetailData.sesi?.jumlah_soal_tampil || 0) > 0 && Number(sesiDetailData.sesi.jumlah_soal_tampil) < sesiDetailData.soal.length)) && <>🔀 Nomor soal = nomor master; urutan tampil tiap siswa ada di sheet "Urutan Soal per Siswa".</>}
                                                                 </p>
                                                             )}
                                                         </div>
                                                         <div className="flex flex-wrap items-center gap-2">
                                                             {canManageDetail && (
                                                                 <>
+                                                                    <button
+                                                                        id="btn-kelola-susulan"
+                                                                        type="button"
+                                                                        onClick={() => openSusulanModal(null)}
+                                                                        className="inline-flex items-center gap-1.5 rounded-xl border border-violet-300 bg-violet-50 px-4 py-2 text-xs font-bold text-violet-800 shadow-sm transition hover:bg-violet-100 active:scale-95"
+                                                                    >
+                                                                        <span>📌 Kelola Akses Susulan</span>
+                                                                        {(Number(sesiDetailData.sesi?.susulan_aktif_count || 0) > 0 || Number(sesiDetailData.sesi?.susulan_diikuti_count || 0) > 0) && (
+                                                                            <span className="rounded-full bg-violet-600 px-1.5 py-0.5 text-[10px] font-extrabold text-white">
+                                                                                {Number(sesiDetailData.sesi?.susulan_aktif_count || 0) > 0
+                                                                                    ? `${sesiDetailData.sesi.susulan_aktif_count} aktif`
+                                                                                    : `${sesiDetailData.sesi.susulan_diikuti_count}`}
+                                                                            </span>
+                                                                        )}
+                                                                    </button>
                                                                     <button
                                                                         id="btn-download-soal-pdf"
                                                                         type="button"
@@ -1519,6 +1762,11 @@ export default function GuruJadwalCbtPage({ session, onLogout }) {
                                                             🔀 Acak Opsi Jawaban
                                                         </span>
                                                     )}
+                                                    {Number(sesiDetailData.sesi?.jumlah_soal_tampil || 0) > 0 && Number(sesiDetailData.sesi.jumlah_soal_tampil) < sesiDetailData.soal.length && (
+                                                        <span className="inline-flex items-center gap-1 rounded-full bg-teal-100 px-2.5 py-0.5 text-xs font-bold text-teal-800 border border-teal-200">
+                                                            🎲 Acak {sesiDetailData.sesi.jumlah_soal_tampil} dari {sesiDetailData.soal.length} Soal
+                                                        </span>
+                                                    )}
                                                 </div>
                                                 <span className="text-slate-400 group-open:rotate-180 transition">▼</span>
                                             </summary>
@@ -1612,6 +1860,7 @@ export default function GuruJadwalCbtPage({ session, onLogout }) {
                                                             { value: '', label: 'Semua Status' },
                                                             { value: 'sudah', label: 'Sudah Mengerjakan' },
                                                             { value: 'belum', label: 'Belum Mengerjakan' },
+                                                            { value: 'susulan', label: 'Peserta Susulan' },
                                                         ]}
                                                         align="left"
                                                     />
@@ -1695,16 +1944,62 @@ export default function GuruJadwalCbtPage({ session, onLogout }) {
                                                                                     ⚠️ Belum Divalidasi
                                                                                 </span>
                                                                             )}
+                                                                            {sw.akses_susulan?.pernah_ikut_susulan && (
+                                                                                <span
+                                                                                    className="inline-flex items-center gap-1 rounded-md bg-violet-100 px-2 py-0.5 text-[11px] font-bold text-violet-800 border border-violet-300 whitespace-nowrap"
+                                                                                    title={`Mengikuti ujian susulan pada ${formatDateTimeLabel(sw.akses_susulan.diikuti_pada)}${sw.akses_susulan.catatan ? ` • Catatan: ${sw.akses_susulan.catatan}` : ''}`}
+                                                                                >
+                                                                                    📌 Ikut Susulan
+                                                                                </span>
+                                                                            )}
+                                                                            {sw.akses_susulan?.status_susulan === 'aktif' && (
+                                                                                <span
+                                                                                    className="inline-flex items-center gap-1 rounded-md bg-teal-50 px-2 py-0.5 text-[11px] font-bold text-teal-800 border border-teal-200 whitespace-nowrap"
+                                                                                    title={`Akses susulan aktif: ${formatDateTimeLabel(sw.akses_susulan.waktu_mulai_susulan)} s/d ${formatDateTimeLabel(sw.akses_susulan.waktu_selesai_susulan)}${sw.akses_susulan.catatan ? ` • ${sw.akses_susulan.catatan}` : ''}`}
+                                                                                >
+                                                                                    🔓 Susulan Aktif
+                                                                                </span>
+                                                                            )}
+                                                                            {sw.akses_susulan?.status_susulan === 'terjadwal' && (
+                                                                                <span
+                                                                                    className="inline-flex items-center gap-1 rounded-md bg-sky-50 px-2 py-0.5 text-[11px] font-bold text-sky-800 border border-sky-200 whitespace-nowrap"
+                                                                                    title={`Dijadwalkan susulan: ${formatDateTimeLabel(sw.akses_susulan.waktu_mulai_susulan)} s/d ${formatDateTimeLabel(sw.akses_susulan.waktu_selesai_susulan)}${sw.akses_susulan.catatan ? ` • ${sw.akses_susulan.catatan}` : ''}`}
+                                                                                >
+                                                                                    🕒 Susulan Terjadwal
+                                                                                </span>
+                                                                            )}
+                                                                            {sw.akses_susulan?.status_susulan === 'berakhir' && !sw.akses_susulan?.pernah_ikut_susulan && (
+                                                                                <span
+                                                                                    className="inline-flex items-center gap-1 rounded-md bg-slate-100 px-2 py-0.5 text-[11px] font-semibold text-slate-600 border border-slate-300 whitespace-nowrap"
+                                                                                    title={`Jadwal susulan telah berakhir (${formatDateTimeLabel(sw.akses_susulan.waktu_selesai_susulan)}) tanpa dikerjakan`}
+                                                                                >
+                                                                                    ⌛ Susulan Berakhir
+                                                                                </span>
+                                                                            )}
                                                                         </div>
                                                                     </td>
                                                                     <td className="px-4 py-3 text-slate-600">
-                                                                        {sw.status === 'sudah' ? (
+                                                                        {sw.status === 'sudah' ? (() => {
+                                                                            const isTerbaruMode = sesiDetailData.sesi?.metode_penilaian === 'terbaru';
+                                                                            const usedAttemptNum = sw.percobaan_dipakai ?? sw.percobaan_tertinggi ?? (
+                                                                                isTerbaruMode
+                                                                                    ? sw.riwayat_percobaan?.[sw.riwayat_percobaan.length - 1]?.percobaan_ke
+                                                                                    : sw.riwayat_percobaan?.reduce((prev, curr) => (Number(curr.total_skor) >= Number(prev.total_skor) ? curr : prev), sw.riwayat_percobaan[0])?.percobaan_ke
+                                                                            );
+                                                                            return (
                                                                              <div>
                                                                                 <div className="flex items-center gap-1.5">
                                                                                     <span className="font-semibold text-slate-900">{sw.total_skor}/{sw.total_bobot_siswa || sesiDetailData.total_bobot}</span>
                                                                                     {sw.riwayat_percobaan && sw.riwayat_percobaan.length > 1 && (
-                                                                                        <span className="text-[10px] font-bold text-emerald-700 bg-emerald-100 px-1.5 py-0.5 rounded-full border border-emerald-200" title="Nilai tertinggi yang digunakan untuk penilaian">
-                                                                                            Tertinggi
+                                                                                        <span
+                                                                                            className={`text-[10px] font-bold px-1.5 py-0.5 rounded-full border ${
+                                                                                                isTerbaruMode
+                                                                                                    ? 'text-sky-700 bg-sky-100 border-sky-200'
+                                                                                                    : 'text-emerald-700 bg-emerald-100 border-emerald-200'
+                                                                                            }`}
+                                                                                            title={isTerbaruMode ? 'Nilai percobaan terbaru yang digunakan untuk penilaian' : 'Nilai tertinggi yang digunakan untuk penilaian'}
+                                                                                        >
+                                                                                            {isTerbaruMode ? 'Terbaru' : 'Tertinggi'}
                                                                                         </span>
                                                                                     )}
                                                                                 </div>
@@ -1713,18 +2008,22 @@ export default function GuruJadwalCbtPage({ session, onLogout }) {
                                                                                         <span className="text-[10px] text-slate-400 font-medium">Nilai Percobaan:</span>
                                                                                         <div className="flex flex-wrap gap-1">
                                                                                             {sw.riwayat_percobaan.map((p) => {
-                                                                                                const isHighest = Number(p.total_skor) === Number(sw.total_skor);
+                                                                                                const isUsed = usedAttemptNum !== undefined && usedAttemptNum !== null
+                                                                                                    ? p.percobaan_ke === usedAttemptNum
+                                                                                                    : Number(p.total_skor) === Number(sw.total_skor);
                                                                                                 return (
                                                                                                     <span 
                                                                                                         key={p.percobaan_ke} 
                                                                                                         className={`inline-flex items-center px-1.5 py-0.5 rounded text-[10px] font-semibold ${
-                                                                                                            isHighest 
-                                                                                                                ? 'bg-emerald-100 text-emerald-800 border border-emerald-300 font-bold' 
+                                                                                                            isUsed 
+                                                                                                                ? (isTerbaruMode
+                                                                                                                    ? 'bg-sky-100 text-sky-800 border border-sky-300 font-bold'
+                                                                                                                    : 'bg-emerald-100 text-emerald-800 border border-emerald-300 font-bold')
                                                                                                                 : 'bg-slate-100 text-slate-700 border border-slate-200'
                                                                                                         }`}
-                                                                                                        title={`Percobaan ke-${p.percobaan_ke}: ${p.total_skor}/${p.total_bobot} • ${p.jumlah_benar} Benar${isHighest ? ' (Nilai Tertinggi Digunakan)' : ''}`}
+                                                                                                        title={`Percobaan ke-${p.percobaan_ke}: ${p.total_skor}/${p.total_bobot} • ${p.jumlah_benar} Benar${isUsed ? (isTerbaruMode ? ' (Nilai Terbaru Digunakan)' : ' (Nilai Tertinggi Digunakan)') : ''}`}
                                                                                                     >
-                                                                                                        P{p.percobaan_ke}: {p.total_skor}{isHighest ? ' ★' : ''}
+                                                                                                        P{p.percobaan_ke}: {p.total_skor}{isUsed ? ' ★' : ''}
                                                                                                     </span>
                                                                                                 );
                                                                                             })}
@@ -1732,7 +2031,8 @@ export default function GuruJadwalCbtPage({ session, onLogout }) {
                                                                                     </div>
                                                                                 )}
                                                                             </div>
-                                                                        ) : '-'}
+                                                                            );
+                                                                        })() : '-'}
                                                                     </td>
                                                                     <td className="px-4 py-3 text-slate-600">{sw.status === 'sudah' ? `${sw.jumlah_benar}/${sw.jumlah_soal_siswa || sesiDetailData.soal.length}` : '-'}</td>
                                                                     <td className="px-4 py-3 text-right">
@@ -1745,6 +2045,20 @@ export default function GuruJadwalCbtPage({ session, onLogout }) {
                                                                                 >
                                                                                     <svg className="h-3.5 w-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M8 11V7a4 4 0 118 0m-4 8v2m-6 4h12a2 2 0 002-2v-6a2 2 0 00-2-2H6a2 2 0 00-2 2v6a2 2 0 002 2z" /></svg>
                                                                                     Buka Kunci
+                                                                                </button>
+                                                                            )}
+                                                                            {canManageDetail && (
+                                                                                <button
+                                                                                    type="button"
+                                                                                    onClick={() => openSusulanModal(sw)}
+                                                                                    className={`inline-flex items-center gap-1 rounded-lg px-2.5 py-1.5 text-xs font-semibold transition border whitespace-nowrap ${
+                                                                                        sw.akses_susulan?.status_susulan === 'aktif' || sw.akses_susulan?.status_susulan === 'terjadwal'
+                                                                                            ? 'bg-violet-100 text-violet-800 border-violet-300 hover:bg-violet-200'
+                                                                                            : 'bg-violet-50 text-violet-700 border-violet-200 hover:bg-violet-100'
+                                                                                    }`}
+                                                                                    title={sw.akses_susulan?.is_aktif ? 'Ubah atau cabut akses ujian susulan' : 'Buka akses ujian susulan khusus siswa ini'}
+                                                                                >
+                                                                                    {sw.akses_susulan?.status_susulan === 'aktif' || sw.akses_susulan?.status_susulan === 'terjadwal' ? '✏️ Susulan' : '🔓 Susulan'}
                                                                                 </button>
                                                                             )}
                                                                             {sw.status === 'sudah' && (
@@ -1767,7 +2081,12 @@ export default function GuruJadwalCbtPage({ session, onLogout }) {
                                                                     </td>
                                                                 </tr>
                                                                 {expandedSiswaId === sw.id_siswa && sw.detail_jawaban && (() => {
-                                                                    const highestAttemptNum = sw.percobaan_tertinggi ?? sw.riwayat_percobaan?.reduce((prev, curr) => (Number(curr.total_skor) > Number(prev.total_skor) ? curr : prev), sw.riwayat_percobaan[0])?.percobaan_ke;
+                                                                    const isTerbaruMode = sesiDetailData.sesi?.metode_penilaian === 'terbaru';
+                                                                    const highestAttemptNum = sw.percobaan_dipakai ?? sw.percobaan_tertinggi ?? (
+                                                                        isTerbaruMode
+                                                                            ? sw.riwayat_percobaan?.[sw.riwayat_percobaan.length - 1]?.percobaan_ke
+                                                                            : sw.riwayat_percobaan?.reduce((prev, curr) => (Number(curr.total_skor) > Number(prev.total_skor) ? curr : prev), sw.riwayat_percobaan[0])?.percobaan_ke
+                                                                    );
                                                                     const currentAttemptNum = selectedAttemptBySiswa[sw.id_siswa] ?? (highestAttemptNum || sw.riwayat_percobaan?.length || 1);
                                                                     const activeAttempt = sw.riwayat_percobaan?.find(p => p.percobaan_ke === currentAttemptNum) || sw.riwayat_percobaan?.[sw.riwayat_percobaan.length - 1];
                                                                     const isViewingLatest = activeAttempt && activeAttempt.percobaan_ke === sw.riwayat_percobaan?.length;
@@ -1809,7 +2128,15 @@ export default function GuruJadwalCbtPage({ session, onLogout }) {
                                                                                                         <div className="flex items-center justify-between">
                                                                                                             <span className="text-xs font-bold text-slate-800">
                                                                                                                 Percobaan ke-{p.percobaan_ke}
-                                                                                                                {isHighest && <span className="ml-1 text-[10px] text-emerald-700 font-extrabold bg-emerald-100 px-1.5 py-0.5 rounded-full">🏆 Tertinggi</span>}
+                                                                                                                {isHighest && (
+                                                                                                                    <span className={`ml-1 text-[10px] font-extrabold px-1.5 py-0.5 rounded-full ${
+                                                                                                                        isTerbaruMode
+                                                                                                                            ? 'text-sky-700 bg-sky-100'
+                                                                                                                            : 'text-emerald-700 bg-emerald-100'
+                                                                                                                    }`}>
+                                                                                                                        {isTerbaruMode ? '🕒 Terbaru (Digunakan)' : '🏆 Tertinggi'}
+                                                                                                                    </span>
+                                                                                                                )}
                                                                                                                 {isLatest && !isHighest && <span className="ml-1 text-[10px] text-blue-700 font-semibold bg-blue-100 px-1.5 py-0.5 rounded-full">Terbaru</span>}
                                                                                                                 {isSelected && <span className="ml-1 text-[10px] text-primary font-bold bg-primary/10 px-1.5 py-0.5 rounded-full">Sedang Dilihat</span>}
                                                                                                             </span>
@@ -1831,7 +2158,13 @@ export default function GuruJadwalCbtPage({ session, onLogout }) {
                                                                                         <span className="text-xs font-bold text-slate-700 flex items-center gap-1.5">
                                                                                             📝 Menampilkan Jawaban: <strong className="text-primary">Percobaan ke-{currentAttemptNum}</strong>
                                                                                             {isViewingHighest && (
-                                                                                                <span className="text-[10px] font-semibold text-emerald-700 bg-emerald-100 px-1.5 py-0.5 rounded-full">Nilai Tertinggi (Digunakan)</span>
+                                                                                                <span className={`text-[10px] font-semibold px-1.5 py-0.5 rounded-full ${
+                                                                                                    isTerbaruMode
+                                                                                                        ? 'text-sky-700 bg-sky-100'
+                                                                                                        : 'text-emerald-700 bg-emerald-100'
+                                                                                                }`}>
+                                                                                                    {isTerbaruMode ? 'Nilai Terbaru (Digunakan)' : 'Nilai Tertinggi (Digunakan)'}
+                                                                                                </span>
                                                                                             )}
                                                                                             {isViewingLatest && !isViewingHighest && (
                                                                                                 <span className="text-[10px] font-semibold text-blue-700 bg-blue-100 px-1.5 py-0.5 rounded-full">Pengerjaan Terbaru</span>
@@ -2288,6 +2621,7 @@ export default function GuruJadwalCbtPage({ session, onLogout }) {
                                                     ...c,
                                                     boleh_ulang: !c.boleh_ulang,
                                                     maks_percobaan: !c.boleh_ulang ? c.maks_percobaan : '',
+                                                    metode_penilaian: !c.boleh_ulang ? (c.metode_penilaian || 'tertinggi') : 'tertinggi',
                                                 }))}
                                                 className={`relative inline-flex h-7 w-12 shrink-0 cursor-pointer items-center rounded-full border-2 border-transparent transition-colors duration-200 ease-in-out focus:outline-none ${sesiForm.boleh_ulang ? 'bg-primary' : 'bg-slate-300'}`}
                                             >
@@ -2318,6 +2652,46 @@ export default function GuruJadwalCbtPage({ session, onLogout }) {
                                                 <p className="text-[11px] text-slate-500">
                                                     Kosongkan untuk tanpa batas. Isi minimal <strong>2</strong> (1x pengerjaan awal + 1x ulang).
                                                 </p>
+
+                                                <div className="pt-2.5 mt-2 border-t border-slate-200/80 space-y-2">
+                                                    <span className="block text-xs font-semibold text-slate-700">
+                                                        Pengambilan Nilai Akhir
+                                                    </span>
+                                                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2" role="radiogroup" aria-label="Pengambilan Nilai Akhir">
+                                                        <button
+                                                            type="button"
+                                                            role="radio"
+                                                            aria-checked={sesiForm.metode_penilaian !== 'terbaru'}
+                                                            onClick={() => setSesiForm(c => ({ ...c, metode_penilaian: 'tertinggi' }))}
+                                                            className={`text-left rounded-xl border px-3 py-2 transition cursor-pointer ${
+                                                                sesiForm.metode_penilaian !== 'terbaru'
+                                                                    ? 'border-emerald-500 bg-emerald-50/80 ring-2 ring-emerald-200/80'
+                                                                    : 'border-slate-200 bg-white hover:border-slate-300'
+                                                            }`}
+                                                        >
+                                                            <div className="text-xs font-bold text-slate-900">🏆 Nilai Tertinggi</div>
+                                                            <p className="mt-0.5 text-[10px] leading-snug text-slate-500">
+                                                                Skor terbaik dari seluruh percobaan siswa.
+                                                            </p>
+                                                        </button>
+                                                        <button
+                                                            type="button"
+                                                            role="radio"
+                                                            aria-checked={sesiForm.metode_penilaian === 'terbaru'}
+                                                            onClick={() => setSesiForm(c => ({ ...c, metode_penilaian: 'terbaru' }))}
+                                                            className={`text-left rounded-xl border px-3 py-2 transition cursor-pointer ${
+                                                                sesiForm.metode_penilaian === 'terbaru'
+                                                                    ? 'border-sky-500 bg-sky-50/80 ring-2 ring-sky-200/80'
+                                                                    : 'border-slate-200 bg-white hover:border-slate-300'
+                                                            }`}
+                                                        >
+                                                            <div className="text-xs font-bold text-slate-900">🕒 Nilai Terbaru</div>
+                                                            <p className="mt-0.5 text-[10px] leading-snug text-slate-500">
+                                                                Skor dari pengerjaan terakhir yang dikumpulkan.
+                                                            </p>
+                                                        </button>
+                                                    </div>
+                                                </div>
                                             </div>
                                         )}
                                     </div>
@@ -2354,7 +2728,7 @@ export default function GuruJadwalCbtPage({ session, onLogout }) {
                                                 const nextVal = !sesiForm.distribusi_paket;
                                                 setSesiForm(c => ({ ...c, distribusi_paket: nextVal }));
                                                 if (autoDistributeBobot) {
-                                                    setSelectedSoalMap(curr => computeDistributedBobotMap(Object.keys(curr), sharedBankSoal, sesiForm.target_bobot_total, nextVal));
+                                                    setSelectedSoalMap(curr => computeDistributedBobotMap(Object.keys(curr), sharedBankSoal, sesiForm.target_bobot_total, nextVal, sesiForm.jumlah_soal_tampil));
                                                 }
                                             }}
                                             className={`relative inline-flex h-7 w-12 shrink-0 cursor-pointer items-center rounded-full border-2 border-transparent transition-colors duration-200 ease-in-out focus:outline-none ${sesiForm.distribusi_paket ? 'bg-violet-600' : 'bg-slate-300'}`}
@@ -2404,6 +2778,76 @@ export default function GuruJadwalCbtPage({ session, onLogout }) {
                                             <span className={`pointer-events-none inline-block h-5 w-5 transform rounded-full bg-white shadow-lg ring-0 transition duration-200 ease-in-out ${sesiForm.acak_opsi ? 'translate-x-5' : 'translate-x-0.5'}`} />
                                         </button>
                                     </div>
+
+                                    {(() => {
+                                        const totalSelectedPool = Object.keys(selectedSoalMap).length;
+                                        const parsedTampil = Number(sesiForm.jumlah_soal_tampil);
+                                        const hasTampilValue = sesiForm.jumlah_soal_tampil !== '' && sesiForm.jumlah_soal_tampil !== null;
+                                        const isExceedingPool = hasTampilValue && totalSelectedPool > 0 && parsedTampil > totalSelectedPool;
+                                        const isValidSubset = hasTampilValue && Number.isInteger(parsedTampil) && parsedTampil >= 1 && totalSelectedPool > 0 && parsedTampil < totalSelectedPool;
+
+                                        return (
+                                            <div className="min-w-0 sm:col-span-2 rounded-2xl border border-teal-200 bg-teal-50/45 px-3.5 sm:px-4 py-3.5 space-y-2">
+                                                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                                                    <div className="min-w-0">
+                                                        <div className="flex flex-wrap items-center gap-1.5">
+                                                            <label htmlFor="input-jumlah-soal-tampil" className="text-sm font-semibold text-slate-900">
+                                                                🎲 Penarikan Acak Subset Soal (Opsional)
+                                                            </label>
+                                                            <span className="rounded-full bg-teal-100 px-2 py-0.5 text-[10px] font-bold text-teal-800">
+                                                                Tanpa Paket
+                                                            </span>
+                                                        </div>
+                                                        <p className="text-xs text-slate-500 mt-0.5 leading-relaxed">
+                                                            Ambil sebagian soal secara acak untuk tiap siswa dari total soal yang Anda centang (misal tampilkan <strong>50</strong> dari <strong>100</strong> soal). Kosongkan untuk menampilkan semua soal.
+                                                        </p>
+                                                    </div>
+                                                    <div className="flex items-center gap-2 shrink-0">
+                                                        <input
+                                                            id="input-jumlah-soal-tampil"
+                                                            type="number"
+                                                            min="1"
+                                                            max={totalSelectedPool > 0 ? totalSelectedPool : undefined}
+                                                            step="1"
+                                                            placeholder="Semua"
+                                                            value={sesiForm.jumlah_soal_tampil}
+                                                            onChange={(e) => {
+                                                                const val = e.target.value;
+                                                                setSesiForm(c => ({ ...c, jumlah_soal_tampil: val }));
+                                                                if (autoDistributeBobot && Object.keys(selectedSoalMap).length > 0) {
+                                                                    setSelectedSoalMap(curr => computeDistributedBobotMap(
+                                                                        Object.keys(curr),
+                                                                        sharedBankSoal,
+                                                                        sesiForm.target_bobot_total,
+                                                                        sesiForm.distribusi_paket,
+                                                                        val
+                                                                    ));
+                                                                }
+                                                            }}
+                                                            className={`w-24 rounded-xl border bg-white px-3 py-2 text-center text-sm font-bold outline-none transition focus:ring-2 ${
+                                                                isExceedingPool
+                                                                    ? 'border-rose-400 text-rose-700 focus:border-rose-500 focus:ring-rose-200'
+                                                                    : 'border-teal-300 text-slate-900 focus:border-teal-500 focus:ring-teal-200'
+                                                            }`}
+                                                        />
+                                                        <span className="text-xs font-semibold text-slate-600 whitespace-nowrap">
+                                                            dari {totalSelectedPool} soal
+                                                        </span>
+                                                    </div>
+                                                </div>
+                                                {isValidSubset && (
+                                                    <p className="text-[11px] font-medium text-teal-800 bg-white/80 rounded-xl border border-teal-200/80 px-3 py-1.5">
+                                                        ✓ Tiap siswa akan menerima <strong>{parsedTampil} soal acak berbeda</strong> dari pool {totalSelectedPool} soal (stabil saat refresh browser; teracak ulang pada percobaan berikutnya).
+                                                    </p>
+                                                )}
+                                                {isExceedingPool && (
+                                                    <p className="text-[11px] font-semibold text-rose-700 bg-rose-50 rounded-xl border border-rose-200 px-3 py-1.5">
+                                                        ⚠️ Jumlah soal tampil ({parsedTampil}) melebihi total soal yang dipilih ({totalSelectedPool}). Kurangi angkanya atau pilih lebih banyak soal di bawah.
+                                                    </p>
+                                                )}
+                                            </div>
+                                        );
+                                    })()}
                                 </div>
 
                                 {(() => {
@@ -2454,18 +2898,29 @@ export default function GuruJadwalCbtPage({ session, onLogout }) {
                                         a.localeCompare(b, undefined, { numeric: true, sensitivity: 'base' })
                                     );
                                     const isEffectiveMultiPaket = sesiForm.distribusi_paket && selectedPackageNames.length > 1;
+                                    const parsedSubsetCount = Number(sesiForm.jumlah_soal_tampil);
+                                    const isEffectiveSubset = Number.isInteger(parsedSubsetCount) && parsedSubsetCount > 0 && parsedSubsetCount < selectedIds.length;
+                                    const effectiveSubsetBobot = isEffectiveSubset && selectedIds.length > 0
+                                        ? round2((currentTotalBobot / selectedIds.length) * parsedSubsetCount)
+                                        : currentTotalBobot;
+                                    const selectedWeightsArr = selectedIds.map(id => Number(selectedSoalMap[id]) || 0);
+                                    const isUniformPoolWeight = selectedWeightsArr.length <= 1
+                                        || selectedWeightsArr.every(w => Math.abs(w - selectedWeightsArr[0]) < 0.01);
 
                                     const isBobotMatched = selectedIds.length > 0 && (
-                                        isEffectiveMultiPaket
-                                            ? selectedPackageNames.every(p => Math.abs(round2(selectedPackagesWeight[p] + selectedUmumWeight) - targetBobot) < 0.05)
-                                            : Math.abs(currentTotalBobot - targetBobot) < 0.05
+                                        isEffectiveSubset
+                                            ? Math.abs(effectiveSubsetBobot - targetBobot) < 0.5
+                                            : isEffectiveMultiPaket
+                                                ? selectedPackageNames.every(p => Math.abs(round2(selectedPackagesWeight[p] + selectedUmumWeight) - targetBobot) < 0.05)
+                                                : Math.abs(currentTotalBobot - targetBobot) < 0.05
                                     );
 
-                                    const handleRedistributeBobot = (customIds = null, customTarget = null, customMulti = null) => {
+                                    const handleRedistributeBobot = (customIds = null, customTarget = null, customMulti = null, customSubset = undefined) => {
                                         const idsToUse = customIds ?? Object.keys(selectedSoalMap);
                                         const targetToUse = customTarget ?? sesiForm.target_bobot_total;
                                         const multiToUse = customMulti ?? sesiForm.distribusi_paket;
-                                        setSelectedSoalMap(computeDistributedBobotMap(idsToUse, sharedBankSoal, targetToUse, multiToUse));
+                                        const subsetToUse = customSubset !== undefined ? customSubset : sesiForm.jumlah_soal_tampil;
+                                        setSelectedSoalMap(computeDistributedBobotMap(idsToUse, sharedBankSoal, targetToUse, multiToUse, subsetToUse));
                                     };
 
                                     const toggleSelectPackage = (paketName) => {
@@ -2482,7 +2937,7 @@ export default function GuruJadwalCbtPage({ session, onLogout }) {
                                                 });
                                             }
                                             if (autoDistributeBobot) {
-                                                return computeDistributedBobotMap(Object.keys(next), sharedBankSoal, sesiForm.target_bobot_total, sesiForm.distribusi_paket);
+                                                return computeDistributedBobotMap(Object.keys(next), sharedBankSoal, sesiForm.target_bobot_total, sesiForm.distribusi_paket, sesiForm.jumlah_soal_tampil);
                                             }
                                             return next;
                                         });
@@ -2553,7 +3008,18 @@ export default function GuruJadwalCbtPage({ session, onLogout }) {
 
                                                     {selectedIds.length > 0 && (
                                                         <div className="flex flex-wrap items-center gap-2">
-                                                            {isEffectiveMultiPaket ? (
+                                                            {isEffectiveSubset ? (
+                                                                <span
+                                                                    data-testid="bobot-subset-summary"
+                                                                    className={`inline-flex items-center gap-1.5 rounded-full px-3 py-1 text-xs font-bold border ${
+                                                                        isBobotMatched
+                                                                            ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                                                                            : 'bg-amber-50 text-amber-800 border-amber-300'
+                                                                    }`}
+                                                                >
+                                                                    {isBobotMatched ? '✅' : '⚠️'} Bobot Per Siswa ({parsedSubsetCount} dari {selectedIds.length} soal): {effectiveSubsetBobot} / {targetBobot}
+                                                                </span>
+                                                            ) : isEffectiveMultiPaket ? (
                                                                 <div className="flex flex-wrap items-center gap-1.5">
                                                                     <span className="text-slate-500 font-medium">Bobot per Paket:</span>
                                                                     {selectedPackageNames.map(pkt => {
@@ -2594,6 +3060,11 @@ export default function GuruJadwalCbtPage({ session, onLogout }) {
                                                         </div>
                                                     )}
                                                 </div>
+                                                {isEffectiveSubset && !isUniformPoolWeight && (
+                                                    <p className="text-[11px] text-amber-800 bg-amber-50/90 border border-amber-200 rounded-xl px-3 py-2 leading-relaxed">
+                                                        💡 <strong>Saran:</strong> Bobot antar soal di pool saat ini tidak seragam. Untuk penarikan acak subset ({parsedSubsetCount} dari {selectedIds.length} soal), gunakan <strong>Bagi Rata Bobot</strong> agar total nilai maksimal setiap siswa selalu 100% seragam ({targetBobot}).
+                                                    </p>
+                                                )}
                                             </div>
 
                                             {/* Quick Select Paket Soal */}
@@ -2662,7 +3133,7 @@ export default function GuruJadwalCbtPage({ session, onLogout }) {
                                                                         });
                                                                     }
                                                                     if (autoDistributeBobot) {
-                                                                        return computeDistributedBobotMap(Object.keys(next), sharedBankSoal, sesiForm.target_bobot_total, sesiForm.distribusi_paket);
+                                                                        return computeDistributedBobotMap(Object.keys(next), sharedBankSoal, sesiForm.target_bobot_total, sesiForm.distribusi_paket, sesiForm.jumlah_soal_tampil);
                                                                     }
                                                                     return next;
                                                                 });
@@ -2778,7 +3249,7 @@ export default function GuruJadwalCbtPage({ session, onLogout }) {
                                                                         if (checked) next[item.id_soal] = 10;
                                                                         else delete next[item.id_soal];
                                                                         if (autoDistributeBobot) {
-                                                                            return computeDistributedBobotMap(Object.keys(next), sharedBankSoal, sesiForm.target_bobot_total, sesiForm.distribusi_paket);
+                                                                            return computeDistributedBobotMap(Object.keys(next), sharedBankSoal, sesiForm.target_bobot_total, sesiForm.distribusi_paket, sesiForm.jumlah_soal_tampil);
                                                                         }
                                                                         return next;
                                                                     });
@@ -3007,6 +3478,330 @@ export default function GuruJadwalCbtPage({ session, onLogout }) {
                                 {deleteModal.loading ? 'Menghapus...' : 'Ya, Hapus'}
                             </button>
                         </div>
+                    </div>
+                </div>
+            )}
+
+            {susulanModal.isOpen && sesiDetailData && (
+                <div className="fixed inset-0 z-[100] flex items-center justify-center bg-black/45 p-3 sm:p-4 backdrop-blur-sm" onClick={closeSusulanModal}>
+                    <div
+                        role="dialog"
+                        aria-modal="true"
+                        aria-labelledby="modal-susulan-title"
+                        className="w-full max-w-2xl max-h-[92vh] flex flex-col rounded-3xl bg-white shadow-2xl overflow-hidden"
+                        onClick={(e) => e.stopPropagation()}
+                    >
+                        <div className="flex items-start justify-between gap-3 border-b border-border px-5 py-4 sm:px-6 shrink-0 bg-violet-50/60">
+                            <div className="min-w-0">
+                                <span className="inline-flex items-center gap-1 rounded-full bg-violet-100 px-2.5 py-0.5 text-[11px] font-bold text-violet-800 border border-violet-200">
+                                    📌 Whitelist Per-Siswa
+                                </span>
+                                <h3 id="modal-susulan-title" className="mt-1.5 text-lg sm:text-xl font-bold text-slate-900 truncate">
+                                    {susulanModal.singleTarget
+                                        ? `Akses Susulan — ${susulanModal.singleTarget.nama_lengkap}`
+                                        : 'Kelola Akses Ujian Susulan'}
+                                </h3>
+                                <p className="mt-0.5 text-xs text-slate-600 leading-relaxed">
+                                    Jadwal utama sesi tidak berubah. Hanya siswa yang dipilih di sini yang dapat mengakses CBT pada jam susulan.
+                                </p>
+                            </div>
+                            <button
+                                type="button"
+                                aria-label="Tutup modal akses susulan"
+                                onClick={closeSusulanModal}
+                                className="rounded-xl p-1.5 text-slate-400 hover:bg-white hover:text-slate-700 transition text-xl leading-none"
+                            >
+                                &times;
+                            </button>
+                        </div>
+
+                        <form onSubmit={handleSaveSusulan} className="flex flex-col flex-1 min-h-0">
+                            <div className="p-5 sm:p-6 space-y-5 overflow-y-auto flex-1">
+                                {susulanModal.singleTarget ? (
+                                    <div className="rounded-2xl border border-violet-200 bg-violet-50/40 p-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                                        <div>
+                                            <p className="text-sm font-bold text-slate-900">{susulanModal.singleTarget.nama_lengkap}</p>
+                                            <p className="text-xs text-slate-500">
+                                                NISN: {susulanModal.singleTarget.nisn || '-'} •{' '}
+                                                {susulanModal.singleTarget.status === 'sudah'
+                                                    ? `Sudah mengerjakan (${susulanModal.singleTarget.jumlah_percobaan || 1}x)`
+                                                    : 'Belum mengerjakan'}
+                                            </p>
+                                        </div>
+                                        {susulanModal.singleTarget.akses_susulan?.pernah_ikut_susulan && (
+                                            <span className="inline-flex items-center gap-1 self-start sm:self-center rounded-full bg-violet-100 border border-violet-300 px-2.5 py-1 text-[11px] font-bold text-violet-800">
+                                                📌 Pernah Ikut Susulan ({formatDateTimeLabel(susulanModal.singleTarget.akses_susulan.diikuti_pada)})
+                                            </span>
+                                        )}
+                                    </div>
+                                ) : (() => {
+                                    const allStudents = sesiDetailData.siswa || [];
+                                    const belumStudents = allStudents.filter((s) => s.status !== 'sudah');
+                                    const filteredList = allStudents.filter((s) => {
+                                        if (susulanModal.filterMode === 'belum' && s.status === 'sudah') return false;
+                                        if (susulanModal.filterMode === 'susulan' && !s.akses_susulan) return false;
+                                        if (susulanModal.search.trim()) {
+                                            const q = susulanModal.search.toLowerCase();
+                                            return (s.nama_lengkap || '').toLowerCase().includes(q) || (s.nisn || '').toLowerCase().includes(q);
+                                        }
+                                        return true;
+                                    });
+
+                                    return (
+                                        <div className="space-y-3">
+                                            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                                                <label className="text-xs font-bold uppercase tracking-wider text-slate-700">
+                                                    Pilih Siswa Susulan ({susulanModal.selectedIds.length} dipilih)
+                                                </label>
+                                                <div className="flex flex-wrap items-center gap-1.5">
+                                                    {belumStudents.length > 0 && (
+                                                        <button
+                                                            type="button"
+                                                            onClick={() => setSusulanModal((prev) => ({
+                                                                ...prev,
+                                                                selectedIds: Array.from(new Set([...prev.selectedIds, ...belumStudents.map((s) => s.id_siswa)])),
+                                                            }))}
+                                                            className="rounded-lg border border-violet-200 bg-violet-50 px-2.5 py-1 text-[11px] font-semibold text-violet-700 hover:bg-violet-100 transition"
+                                                        >
+                                                            + Pilih Semua Belum ({belumStudents.length})
+                                                        </button>
+                                                    )}
+                                                    {susulanModal.selectedIds.length > 0 && (
+                                                        <button
+                                                            type="button"
+                                                            onClick={() => setSusulanModal((prev) => ({ ...prev, selectedIds: [] }))}
+                                                            className="rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1 text-[11px] font-semibold text-slate-600 hover:bg-slate-100 transition"
+                                                        >
+                                                            Bersihkan
+                                                        </button>
+                                                    )}
+                                                </div>
+                                            </div>
+
+                                            <div className="flex flex-col sm:flex-row gap-2">
+                                                <input
+                                                    type="text"
+                                                    value={susulanModal.search}
+                                                    onChange={(e) => setSusulanModal((prev) => ({ ...prev, search: e.target.value }))}
+                                                    placeholder="Cari nama atau NISN siswa..."
+                                                    className="flex-1 rounded-xl border border-slate-300 px-3.5 py-2 text-xs outline-none focus:border-violet-500 focus:ring-2 focus:ring-violet-200"
+                                                />
+                                                <div className="inline-flex rounded-xl border border-slate-200 bg-slate-50 p-0.5 self-start sm:self-auto">
+                                                    {[
+                                                        { key: 'belum', label: 'Belum' },
+                                                        { key: 'semua', label: 'Semua' },
+                                                        { key: 'susulan', label: 'Susulan' },
+                                                    ].map((tab) => (
+                                                        <button
+                                                            key={tab.key}
+                                                            type="button"
+                                                            onClick={() => setSusulanModal((prev) => ({ ...prev, filterMode: tab.key }))}
+                                                            className={`rounded-lg px-2.5 py-1.5 text-[11px] font-semibold transition ${
+                                                                susulanModal.filterMode === tab.key
+                                                                    ? 'bg-white text-violet-800 shadow-xs'
+                                                                    : 'text-slate-500 hover:text-slate-700'
+                                                            }`}
+                                                        >
+                                                            {tab.label}
+                                                        </button>
+                                                    ))}
+                                                </div>
+                                            </div>
+
+                                            <div className="max-h-48 overflow-y-auto rounded-2xl border border-slate-200 divide-y divide-slate-100">
+                                                {filteredList.length === 0 ? (
+                                                    <div className="px-4 py-6 text-center text-xs text-slate-500">
+                                                        Tidak ada siswa pada filter ini.
+                                                    </div>
+                                                ) : filteredList.map((sw) => {
+                                                    const checked = susulanModal.selectedIds.includes(sw.id_siswa);
+                                                    return (
+                                                        <label
+                                                            key={sw.id_siswa}
+                                                            className={`flex items-center justify-between gap-3 px-3.5 py-2.5 cursor-pointer transition ${
+                                                                checked ? 'bg-violet-50/70' : 'hover:bg-slate-50'
+                                                            }`}
+                                                        >
+                                                            <div className="flex items-center gap-3 min-w-0">
+                                                                <input
+                                                                    type="checkbox"
+                                                                    checked={checked}
+                                                                    onChange={() => toggleSusulanSiswaSelection(sw.id_siswa)}
+                                                                    className="h-4 w-4 rounded border-slate-300 text-violet-600 focus:ring-violet-500 shrink-0"
+                                                                />
+                                                                <div className="min-w-0">
+                                                                    <p className="text-xs sm:text-sm font-semibold text-slate-900 truncate">{sw.nama_lengkap}</p>
+                                                                    <p className="text-[11px] text-slate-500">NISN: {sw.nisn || '-'}</p>
+                                                                </div>
+                                                            </div>
+                                                            <div className="flex flex-wrap items-center justify-end gap-1 shrink-0">
+                                                                <span className={`rounded-full px-2 py-0.5 text-[10px] font-bold ${
+                                                                    sw.status === 'sudah' ? 'bg-emerald-100 text-emerald-700' : 'bg-slate-100 text-slate-600'
+                                                                }`}>
+                                                                    {sw.status === 'sudah' ? `Sudah (${sw.jumlah_percobaan || 1}x)` : 'Belum'}
+                                                                </span>
+                                                                {sw.akses_susulan?.status_susulan === 'aktif' && (
+                                                                    <span className="rounded-full bg-teal-100 px-2 py-0.5 text-[10px] font-bold text-teal-800">Aktif</span>
+                                                                )}
+                                                                {sw.akses_susulan?.pernah_ikut_susulan && (
+                                                                    <span className="rounded-full bg-violet-100 px-2 py-0.5 text-[10px] font-bold text-violet-800">📌 Pernah</span>
+                                                                )}
+                                                            </div>
+                                                        </label>
+                                                    );
+                                                })}
+                                            </div>
+                                        </div>
+                                    );
+                                })()}
+
+                                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                                    <div>
+                                        <label className="block text-xs font-bold text-slate-700 mb-1.5">Waktu Mulai Susulan</label>
+                                        <input
+                                            type="datetime-local"
+                                            required
+                                            value={susulanModal.waktu_mulai_susulan}
+                                            onChange={(e) => setSusulanModal((prev) => ({ ...prev, waktu_mulai_susulan: e.target.value }))}
+                                            className="w-full rounded-xl border border-slate-300 px-3.5 py-2.5 text-sm outline-none focus:border-violet-500 focus:ring-2 focus:ring-violet-200"
+                                        />
+                                    </div>
+                                    <div>
+                                        <label className="block text-xs font-bold text-slate-700 mb-1.5">Waktu Selesai Susulan</label>
+                                        <input
+                                            type="datetime-local"
+                                            required
+                                            value={susulanModal.waktu_selesai_susulan}
+                                            onChange={(e) => setSusulanModal((prev) => ({ ...prev, waktu_selesai_susulan: e.target.value }))}
+                                            className="w-full rounded-xl border border-slate-300 px-3.5 py-2.5 text-sm outline-none focus:border-violet-500 focus:ring-2 focus:ring-violet-200"
+                                        />
+                                    </div>
+                                </div>
+
+                                <div className="space-y-2.5">
+                                    <label className="block text-xs font-bold text-slate-700">Aturan Percobaan Selama Susulan</label>
+                                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                                        <button
+                                            type="button"
+                                            onClick={() => setSusulanModal((prev) => ({ ...prev, mode_kuota: 'batasi' }))}
+                                            className={`text-left rounded-2xl border p-3.5 transition ${
+                                                susulanModal.mode_kuota === 'batasi'
+                                                    ? 'border-violet-500 bg-violet-50/70 ring-2 ring-violet-200'
+                                                    : 'border-slate-200 bg-white hover:border-slate-300'
+                                            }`}
+                                        >
+                                            <div className="flex items-center justify-between gap-2">
+                                                <span className="text-xs font-bold text-slate-900">🎯 Batasi Khusus Susulan</span>
+                                                <span className="rounded-full bg-violet-100 px-2 py-0.5 text-[10px] font-bold text-violet-700">Direkomendasikan</span>
+                                            </div>
+                                            <p className="mt-1 text-[11px] text-slate-600 leading-relaxed">
+                                                Tentukan jatah percobaan khusus selama susulan (tetap aman untuk remedial maupun sesi boleh ulang).
+                                            </p>
+                                        </button>
+
+                                        <button
+                                            type="button"
+                                            onClick={() => setSusulanModal((prev) => ({ ...prev, mode_kuota: 'ikuti_sesi' }))}
+                                            className={`text-left rounded-2xl border p-3.5 transition ${
+                                                susulanModal.mode_kuota === 'ikuti_sesi'
+                                                    ? 'border-violet-500 bg-violet-50/70 ring-2 ring-violet-200'
+                                                    : 'border-slate-200 bg-white hover:border-slate-300'
+                                            }`}
+                                        >
+                                            <div className="flex items-center justify-between gap-2">
+                                                <span className="text-xs font-bold text-slate-900">🔁 Ikuti Aturan Sesi</span>
+                                                <span className="rounded-full bg-slate-100 px-2 py-0.5 text-[10px] font-semibold text-slate-600">
+                                                    {sesiDetailData.sesi?.boleh_ulang
+                                                        ? (sesiDetailData.sesi?.maks_percobaan ? `Maks. ${sesiDetailData.sesi.maks_percobaan}x` : 'Ulang ∞')
+                                                        : 'Sekali'}
+                                                </span>
+                                            </div>
+                                            <p className="mt-1 text-[11px] text-slate-600 leading-relaxed">
+                                                Siswa susulan mendapat hak percobaan yang sama dengan jadwal utama selama jam susulan.
+                                            </p>
+                                        </button>
+                                    </div>
+
+                                    {susulanModal.mode_kuota === 'batasi' && (
+                                        <div className="rounded-2xl border border-slate-200 bg-slate-50/80 p-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                                            <div>
+                                                <p className="text-xs font-bold text-slate-800">Kuota Percobaan Susulan</p>
+                                                <p className="text-[11px] text-slate-500">
+                                                    Untuk siswa yang sudah pernah submit (remedial), kuota ini dihitung sebagai tambahan dari percobaan sebelumnya.
+                                                </p>
+                                            </div>
+                                            <div className="flex items-center gap-2 shrink-0">
+                                                <input
+                                                    type="number"
+                                                    min={1}
+                                                    max={20}
+                                                    value={susulanModal.kuota_percobaan_susulan}
+                                                    onChange={(e) => setSusulanModal((prev) => ({ ...prev, kuota_percobaan_susulan: e.target.value }))}
+                                                    className="w-20 rounded-xl border border-slate-300 bg-white px-3 py-2 text-center text-sm font-bold outline-none focus:border-violet-500 focus:ring-2 focus:ring-violet-200"
+                                                />
+                                                <span className="text-xs font-semibold text-slate-600">kali</span>
+                                            </div>
+                                        </div>
+                                    )}
+                                </div>
+
+                                <div>
+                                    <label className="block text-xs font-bold text-slate-700 mb-1.5">Catatan Susulan (Opsional)</label>
+                                    <input
+                                        type="text"
+                                        maxLength={255}
+                                        placeholder="Misal: Sakit hari Selasa / Izin lomba / Kendala jaringan"
+                                        value={susulanModal.catatan}
+                                        onChange={(e) => setSusulanModal((prev) => ({ ...prev, catatan: e.target.value }))}
+                                        className="w-full rounded-xl border border-slate-300 px-3.5 py-2.5 text-sm outline-none focus:border-violet-500 focus:ring-2 focus:ring-violet-200"
+                                    />
+                                </div>
+
+                                {susulanModal.singleTarget?.akses_susulan?.is_aktif && (
+                                    <div className="rounded-2xl border border-rose-200 bg-rose-50/70 p-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                                        <div className="text-xs text-rose-800">
+                                            <p className="font-bold">Cabut Akses Susulan Aktif</p>
+                                            <p className="mt-0.5 text-[11px] text-rose-700">
+                                                {susulanModal.singleTarget.akses_susulan.pernah_ikut_susulan
+                                                    ? 'Siswa tidak bisa masuk lagi, namun penanda "Ikut Susulan" tetap tersimpan.'
+                                                    : 'Siswa akan langsung dicabut dari daftar akses susulan.'}
+                                            </p>
+                                        </div>
+                                        <button
+                                            type="button"
+                                            disabled={susulanModal.revoking || susulanModal.loading}
+                                            onClick={() => handleRevokeSusulan(susulanModal.singleTarget.id_siswa)}
+                                            className="rounded-xl border border-rose-300 bg-white px-3.5 py-2 text-xs font-bold text-rose-700 hover:bg-rose-100 transition disabled:opacity-60 whitespace-nowrap"
+                                        >
+                                            {susulanModal.revoking ? 'Mencabut...' : 'Cabut Akses'}
+                                        </button>
+                                    </div>
+                                )}
+                            </div>
+
+                            <div className="border-t border-border bg-slate-50/70 px-5 py-3.5 sm:px-6 flex flex-col-reverse sm:flex-row sm:items-center sm:justify-between gap-2.5 shrink-0">
+                                <span className="text-xs text-slate-500 text-center sm:text-left">
+                                    {susulanModal.selectedIds.length} siswa dipilih untuk akses susulan
+                                </span>
+                                <div className="flex items-center justify-end gap-2">
+                                    <button
+                                        type="button"
+                                        onClick={closeSusulanModal}
+                                        disabled={susulanModal.loading || susulanModal.revoking}
+                                        className="rounded-xl px-4 py-2 text-xs sm:text-sm font-semibold text-slate-600 hover:bg-slate-200/70 transition disabled:opacity-50"
+                                    >
+                                        Batal
+                                    </button>
+                                    <button
+                                        type="submit"
+                                        disabled={susulanModal.loading || susulanModal.revoking || susulanModal.selectedIds.length === 0}
+                                        className="rounded-xl bg-violet-600 px-5 py-2 text-xs sm:text-sm font-bold text-white shadow-sm hover:bg-violet-700 transition disabled:opacity-50"
+                                    >
+                                        {susulanModal.loading ? 'Menyimpan...' : 'Simpan Akses Susulan'}
+                                    </button>
+                                </div>
+                            </div>
+                        </form>
                     </div>
                 </div>
             )}

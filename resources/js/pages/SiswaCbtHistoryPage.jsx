@@ -6,7 +6,7 @@ import AnalisisDiagnostikCard from '../components/ui/AnalisisDiagnostikCard';
 import ImageLightboxModal from '../components/ui/ImageLightboxModal';
 import CbtAudioPlayer from '../components/ui/CbtAudioPlayer';
 import { MenjodohkanReviewList } from '../components/ui/SoalJenisEditor';
-import { getPgOptionImage, shouldHidePgOptionText } from '../lib/soalHelpers';
+import { getPgOptionImage, shouldHidePgOptionText, classifySoalStatus, summarizeSoalStatuses } from '../lib/soalHelpers';
 import { siswaNavigation } from './siswa/siswaNavigation';
 import { apiFetch, getMediaUrl } from '../lib/api';
 import { hasActiveSession } from '../lib/session';
@@ -231,14 +231,24 @@ export default function SiswaCbtHistoryPage({ session, onLogout }) {
                                             <td className="px-4 py-3 font-semibold text-slate-500 text-center">{index + 1}</td>
                                             <td className="px-4 py-3 font-semibold text-slate-900">
                                                 <div>{item.mata_pelajaran || '-'}</div>
-                                                {item.jumlah_percobaan > 1 && (
-                                                    <span className="inline-flex items-center gap-1 rounded-md bg-blue-50 px-2 py-0.5 text-[10px] font-semibold text-blue-700 border border-blue-200 mt-1">
-                                                        <svg className="w-3 h-3 text-blue-600" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-                                                            <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15" />
-                                                        </svg>
-                                                        {item.jumlah_percobaan}x Dikerjakan
-                                                    </span>
-                                                )}
+                                                <div className="flex flex-wrap items-center gap-1 mt-1">
+                                                    {item.jumlah_percobaan > 1 && (
+                                                        <span className="inline-flex items-center gap-1 rounded-md bg-blue-50 px-2 py-0.5 text-[10px] font-semibold text-blue-700 border border-blue-200">
+                                                            <svg className="w-3 h-3 text-blue-600" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                                                                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15" />
+                                                            </svg>
+                                                            {item.jumlah_percobaan}x Dikerjakan
+                                                        </span>
+                                                    )}
+                                                    {item.diikuti_susulan && (
+                                                        <span
+                                                            className="inline-flex items-center gap-1 rounded-md bg-violet-100 px-2 py-0.5 text-[10px] font-bold text-violet-800 border border-violet-300"
+                                                            title={item.catatan_susulan ? `Ujian Susulan • ${item.catatan_susulan}` : 'Dikerjakan melalui akses ujian susulan'}
+                                                        >
+                                                            📌 Ikut Susulan
+                                                        </span>
+                                                    )}
+                                                </div>
                                             </td>
                                             <td className="px-4 py-3 text-slate-600">
                                                 <div>{item.kelas || '-'}</div>
@@ -260,26 +270,38 @@ export default function SiswaCbtHistoryPage({ session, onLogout }) {
                                                         <span className={`inline-flex items-center rounded-full px-2.5 py-0.5 text-xs font-bold ${persen >= 70 ? 'bg-emerald-100 text-emerald-700' : persen >= 50 ? 'bg-amber-100 text-amber-700' : 'bg-rose-100 text-rose-700'}`}>
                                                             {Number(item.total_skor).toFixed(2)}/{item.total_bobot} ({persen}%)
                                                         </span>
-                                                        {item.riwayat_percobaan && item.riwayat_percobaan.length > 1 && (
-                                                            <div className="flex flex-wrap justify-center gap-1 mt-0.5" title="Nilai setiap percobaan">
-                                                                {item.riwayat_percobaan.map((p) => {
-                                                                    const isHighest = Number(p.total_skor) === Number(item.total_skor);
-                                                                    return (
-                                                                        <span 
-                                                                            key={p.percobaan_ke} 
-                                                                            className={`px-1.5 py-0.5 rounded text-[10px] font-semibold ${
-                                                                                isHighest 
-                                                                                    ? 'bg-emerald-100 text-emerald-800 border border-emerald-300 font-bold' 
-                                                                                    : 'bg-slate-100 text-slate-600 border border-slate-200'
-                                                                            }`}
-                                                                            title={`Percobaan ke-${p.percobaan_ke}: ${p.total_skor} (${isHighest ? 'Nilai Tertinggi Digunakan' : 'Riwayat'})`}
-                                                                        >
-                                                                            P{p.percobaan_ke}: {p.total_skor}{isHighest ? ' ★' : ''}
-                                                                        </span>
-                                                                    );
-                                                                })}
-                                                            </div>
-                                                        )}
+                                                        {item.riwayat_percobaan && item.riwayat_percobaan.length > 1 && (() => {
+                                                            const isTerbaruMode = item.metode_penilaian === 'terbaru';
+                                                            const usedAttemptNum = item.percobaan_dipakai ?? item.percobaan_tertinggi ?? (
+                                                                isTerbaruMode
+                                                                    ? item.riwayat_percobaan[item.riwayat_percobaan.length - 1]?.percobaan_ke
+                                                                    : item.riwayat_percobaan.reduce((prev, curr) => (Number(curr.total_skor) >= Number(prev.total_skor) ? curr : prev), item.riwayat_percobaan[0])?.percobaan_ke
+                                                            );
+                                                            return (
+                                                                <div className="flex flex-wrap justify-center gap-1 mt-0.5" title="Nilai setiap percobaan">
+                                                                    {item.riwayat_percobaan.map((p) => {
+                                                                        const isUsed = usedAttemptNum !== undefined && usedAttemptNum !== null
+                                                                            ? p.percobaan_ke === usedAttemptNum
+                                                                            : Number(p.total_skor) === Number(item.total_skor);
+                                                                        return (
+                                                                            <span 
+                                                                                key={p.percobaan_ke} 
+                                                                                className={`px-1.5 py-0.5 rounded text-[10px] font-semibold ${
+                                                                                    isUsed 
+                                                                                        ? (isTerbaruMode
+                                                                                            ? 'bg-sky-100 text-sky-800 border border-sky-300 font-bold'
+                                                                                            : 'bg-emerald-100 text-emerald-800 border border-emerald-300 font-bold')
+                                                                                        : 'bg-slate-100 text-slate-600 border border-slate-200'
+                                                                                }`}
+                                                                                title={`Percobaan ke-${p.percobaan_ke}: ${p.total_skor} (${isUsed ? (isTerbaruMode ? 'Nilai Terbaru Digunakan' : 'Nilai Tertinggi Digunakan') : 'Riwayat'})`}
+                                                                            >
+                                                                                P{p.percobaan_ke}: {p.total_skor}{isUsed ? ' ★' : ''}
+                                                                            </span>
+                                                                        );
+                                                                    })}
+                                                                </div>
+                                                            );
+                                                        })()}
                                                     </div>
                                                 )}
                                             </td>
@@ -327,39 +349,79 @@ export default function SiswaCbtHistoryPage({ session, onLogout }) {
                                     </div>
                                     <div className="px-6 py-4">
                                         {(() => {
-                                            const highestAttemptNum = reviewData.percobaan_tertinggi ?? reviewData.riwayat_percobaan?.reduce((prev, curr) => (Number(curr.total_skor) > Number(prev.total_skor) ? curr : prev), reviewData.riwayat_percobaan[0])?.percobaan_ke;
+                                            const isTerbaruMode = reviewData.sesi?.metode_penilaian === 'terbaru';
+                                            const highestAttemptNum = reviewData.percobaan_dipakai ?? reviewData.percobaan_tertinggi ?? (
+                                                isTerbaruMode
+                                                    ? reviewData.riwayat_percobaan?.[reviewData.riwayat_percobaan.length - 1]?.percobaan_ke
+                                                    : reviewData.riwayat_percobaan?.reduce((prev, curr) => (Number(curr.total_skor) > Number(prev.total_skor) ? curr : prev), reviewData.riwayat_percobaan[0])?.percobaan_ke
+                                            );
                                             const currentAttemptNum = selectedAttemptNumber ?? (highestAttemptNum || reviewData.riwayat_percobaan?.length || 1);
                                             const activeAttempt = reviewData.riwayat_percobaan?.find(p => p.percobaan_ke === currentAttemptNum) || reviewData.riwayat_percobaan?.[reviewData.riwayat_percobaan.length - 1];
                                             const isViewingLatest = activeAttempt && activeAttempt.percobaan_ke === reviewData.riwayat_percobaan?.length;
                                             const isViewingHighest = activeAttempt && activeAttempt.percobaan_ke === highestAttemptNum;
 
+                                            const soalMap = new Map((reviewData.soal || []).map((s) => [Number(s.id_detail), s]));
+                                            const questionsToRender = (activeAttempt?.data_jawaban && Array.isArray(activeAttempt.data_jawaban) && activeAttempt.data_jawaban.length > 0)
+                                                ? activeAttempt.data_jawaban.map((dj) => {
+                                                    const base = soalMap.get(Number(dj.id_detail)) || {};
+                                                    return {
+                                                        ...base,
+                                                        ...dj,
+                                                        gambar_soal: dj.gambar_soal ?? base.gambar_soal,
+                                                        gambar_soal_url: dj.gambar_soal_url ?? base.gambar_soal_url,
+                                                        gambar_opsi: dj.gambar_opsi ?? base.gambar_opsi,
+                                                        audio_soal: dj.audio_soal ?? base.audio_soal,
+                                                        audio_soal_url: dj.audio_soal_url ?? base.audio_soal_url,
+                                                        batas_putar_audio: dj.batas_putar_audio ?? base.batas_putar_audio,
+                                                        taksonomi_bloom: dj.taksonomi_bloom ?? base.taksonomi_bloom,
+                                                        bobot_nilai: dj.bobot_nilai ?? base.bobot_nilai,
+                                                    };
+                                                })
+                                                : (reviewData.soal || []);
+
+                                            const statusSummary = summarizeSoalStatuses(questionsToRender);
+                                            const expectedTotalSoal = Number(activeAttempt?.jumlah_soal ?? reviewData.jumlah_soal ?? questionsToRender.length);
+                                            const hasCompleteItems = questionsToRender.length > 0 && questionsToRender.length >= expectedTotalSoal;
+
                                             const displaySkor = activeAttempt ? activeAttempt.total_skor : reviewData.total_skor;
                                             const displayBobot = activeAttempt ? activeAttempt.total_bobot : reviewData.total_bobot;
-                                            const displayBenar = activeAttempt ? activeAttempt.jumlah_benar : reviewData.jumlah_benar;
-                                            const displaySalah = activeAttempt ? activeAttempt.jumlah_salah : (reviewData.jumlah_soal - reviewData.jumlah_benar);
+                                            const displayBenar = hasCompleteItems
+                                                ? statusSummary.benar
+                                                : (activeAttempt ? activeAttempt.jumlah_benar : reviewData.jumlah_benar);
+                                            const displaySebagian = statusSummary.sebagian;
+                                            const displaySalah = hasCompleteItems
+                                                ? statusSummary.salah
+                                                : Math.max(0, (activeAttempt ? activeAttempt.jumlah_salah : (reviewData.jumlah_soal - reviewData.jumlah_benar)) - displaySebagian);
+                                            const hasSebagianBenar = displaySebagian > 0;
                                             const displayPersen = displayBobot > 0 ? Number(((displaySkor / displayBobot) * 100).toFixed(2)) : 0;
 
                                             return (
                                                 <>
                                                     {/* Score summary */}
-                                                    <div className="mb-6 grid grid-cols-2 gap-4 sm:grid-cols-4">
+                                                    <div className={`mb-6 grid gap-3 sm:gap-4 ${hasSebagianBenar ? 'grid-cols-2 sm:grid-cols-3 lg:grid-cols-5' : 'grid-cols-2 sm:grid-cols-4'}`}>
                                                         <div className="rounded-2xl bg-primary/5 px-4 py-4 text-center">
                                                             <p className="text-2xl font-bold text-primary">{Number(displaySkor).toFixed(2)}/{displayBobot}</p>
                                                             <p className="text-xs text-primary">Total Skor</p>
                                                         </div>
-                                                        <div className="rounded-2xl bg-emerald-50 px-4 py-4 text-center">
+                                                        <div className="rounded-2xl bg-emerald-50 px-4 py-4 text-center" data-testid="review-summary-benar">
                                                             <p className="text-2xl font-bold text-emerald-700">{displayBenar}</p>
-                                                            <p className="text-xs text-emerald-500">Benar</p>
+                                                            <p className="text-xs text-emerald-600">Benar</p>
                                                         </div>
-                                                        <div className="rounded-2xl bg-rose-50 px-4 py-4 text-center">
+                                                        {hasSebagianBenar && (
+                                                            <div className="rounded-2xl border border-amber-200/70 bg-amber-50 px-4 py-4 text-center" data-testid="review-summary-sebagian">
+                                                                <p className="text-2xl font-bold text-amber-700">{displaySebagian}</p>
+                                                                <p className="text-xs text-amber-700">Sebagian Benar</p>
+                                                            </div>
+                                                        )}
+                                                        <div className="rounded-2xl bg-rose-50 px-4 py-4 text-center" data-testid="review-summary-salah">
                                                             <p className="text-2xl font-bold text-rose-700">{displaySalah}</p>
                                                             <p className="text-xs text-error">Salah</p>
                                                         </div>
-                                                        <div className="rounded-2xl bg-amber-50 px-4 py-4 text-center">
-                                                            <p className="text-2xl font-bold text-amber-700">
+                                                        <div className={`rounded-2xl px-4 py-4 text-center ${hasSebagianBenar ? 'col-span-2 sm:col-span-1 bg-slate-100/80' : 'bg-amber-50'}`}>
+                                                            <p className={`text-2xl font-bold ${hasSebagianBenar ? 'text-slate-700' : 'text-amber-700'}`}>
                                                                 {displayPersen}%
                                                             </p>
-                                                            <p className="text-xs text-accent">Persentase</p>
+                                                            <p className={`text-xs ${hasSebagianBenar ? 'text-slate-500' : 'text-accent'}`}>Persentase</p>
                                                         </div>
                                                     </div>
 
@@ -397,7 +459,15 @@ export default function SiswaCbtHistoryPage({ session, onLogout }) {
                                                                             <div className="flex items-center justify-between">
                                                                                 <span className="text-xs font-bold text-slate-800">
                                                                                     Percobaan ke-{p.percobaan_ke}
-                                                                                    {isHighest && <span className="ml-1 text-[10px] text-emerald-700 font-extrabold bg-emerald-100 px-1.5 py-0.5 rounded-full">🏆 Tertinggi</span>}
+                                                                                    {isHighest && (
+                                                                                        <span className={`ml-1 text-[10px] font-extrabold px-1.5 py-0.5 rounded-full ${
+                                                                                            isTerbaruMode
+                                                                                                ? 'text-sky-700 bg-sky-100'
+                                                                                                : 'text-emerald-700 bg-emerald-100'
+                                                                                        }`}>
+                                                                                            {isTerbaruMode ? '🕒 Terbaru (Digunakan)' : '🏆 Tertinggi'}
+                                                                                        </span>
+                                                                                    )}
                                                                                     {isLatest && !isHighest && <span className="ml-1 text-[10px] text-blue-700 font-semibold bg-blue-100 px-1.5 py-0.5 rounded-full">Terbaru</span>}
                                                                                     {isSelected && <span className="ml-1 text-[10px] text-primary font-bold bg-primary/10 px-1.5 py-0.5 rounded-full">Sedang Dilihat</span>}
                                                                                 </span>
@@ -420,51 +490,38 @@ export default function SiswaCbtHistoryPage({ session, onLogout }) {
                                                                 <span>📝 Menampilkan Jawaban:</span>
                                                                 <strong className="text-primary font-extrabold">Percobaan ke-{currentAttemptNum}</strong>
                                                                 {isViewingHighest && (
-                                                                    <span className="text-[10px] font-semibold text-emerald-700 bg-emerald-100 px-2 py-0.5 rounded-full">Nilai Tertinggi (Digunakan)</span>
+                                                                    <span className={`text-[10px] font-semibold px-2 py-0.5 rounded-full ${
+                                                                        isTerbaruMode
+                                                                            ? 'text-sky-700 bg-sky-100'
+                                                                            : 'text-emerald-700 bg-emerald-100'
+                                                                    }`}>
+                                                                        {isTerbaruMode ? 'Nilai Terbaru (Digunakan)' : 'Nilai Tertinggi (Digunakan)'}
+                                                                    </span>
                                                                 )}
                                                                 {isViewingLatest && !isViewingHighest && (
                                                                     <span className="text-[10px] font-semibold text-blue-700 bg-blue-100 px-2 py-0.5 rounded-full">Pengerjaan Terbaru</span>
                                                                 )}
                                                             </span>
                                                             <span className="text-xs font-semibold text-slate-600">
-                                                                Skor: <strong className="text-primary">{displaySkor}</strong> / {displayBobot} ({displayBenar} Benar)
+                                                                Skor: <strong className="text-primary">{displaySkor}</strong> / {displayBobot} ({displayBenar} Benar{displaySebagian > 0 ? `, ${displaySebagian} Sebagian` : ''})
                                                             </span>
                                                         </div>
                                                     )}
 
                                                     {/* Questions */}
                                                     <div className="space-y-4">
-                                                        {(() => {
-                                                            const soalMap = new Map((reviewData.soal || []).map((s) => [Number(s.id_detail), s]));
-                                                            const questionsToRender = (activeAttempt?.data_jawaban && Array.isArray(activeAttempt.data_jawaban) && activeAttempt.data_jawaban.length > 0)
-                                                                ? activeAttempt.data_jawaban.map((dj) => {
-                                                                    const base = soalMap.get(Number(dj.id_detail)) || {};
-                                                                    return {
-                                                                        ...base,
-                                                                        ...dj,
-                                                                        gambar_soal: dj.gambar_soal ?? base.gambar_soal,
-                                                                        gambar_soal_url: dj.gambar_soal_url ?? base.gambar_soal_url,
-                                                                        gambar_opsi: dj.gambar_opsi ?? base.gambar_opsi,
-                                                                        audio_soal: dj.audio_soal ?? base.audio_soal,
-                                                                        audio_soal_url: dj.audio_soal_url ?? base.audio_soal_url,
-                                                                        batas_putar_audio: dj.batas_putar_audio ?? base.batas_putar_audio,
-                                                                        taksonomi_bloom: dj.taksonomi_bloom ?? base.taksonomi_bloom,
-                                                                        bobot_nilai: dj.bobot_nilai ?? base.bobot_nilai,
-                                                                    };
-                                                                })
-                                                                : (reviewData.soal || []);
+                                                        {questionsToRender.map((item, idx) => {
+                                                            const jawabanSiswa = item.jawaban_siswa;
+                                                            const soalStatus = classifySoalStatus(item);
+                                                            const isCorrect = soalStatus === 'benar';
+                                                            const isPartial = soalStatus === 'sebagian';
+                                                            const skorDiperoleh = item.skor_diperoleh;
+                                                            const bobotSoal = item.bobot_nilai;
+                                                            const imgSrc = getMediaUrl(item.gambar_soal_url || item.gambar_soal);
+                                                            const audioSrc = getMediaUrl(item.audio_soal_url || item.audio_soal);
 
-                                                            return questionsToRender.map((item, idx) => {
-                                                                const jawabanSiswa = item.jawaban_siswa;
-                                                                const isCorrect = item.is_correct;
-                                                                const skorDiperoleh = item.skor_diperoleh;
-                                                                const bobotSoal = item.bobot_nilai;
-                                                                const imgSrc = getMediaUrl(item.gambar_soal_url || item.gambar_soal);
-                                                                const audioSrc = getMediaUrl(item.audio_soal_url || item.audio_soal);
-
-                                                                const isPartial = !isCorrect && Number(skorDiperoleh) > 0;
-                                                                return (
-                                                                    <div key={item.id_detail || idx} className={`rounded-2xl border p-4 ${isCorrect ? 'border-emerald-200 bg-emerald-50/30' : isPartial ? 'border-amber-200 bg-amber-50/30' : 'border-rose-200 bg-rose-50/30'}`}>
+                                                            return (
+                                                                <div key={item.id_detail || idx} className={`rounded-2xl border p-4 ${isCorrect ? 'border-emerald-200 bg-emerald-50/30' : isPartial ? 'border-amber-200 bg-amber-50/30' : 'border-rose-200 bg-rose-50/30'}`}>
                                                                         <div className="flex flex-wrap items-start justify-between gap-2 mb-2">
                                                                             <div className="flex items-center gap-2">
                                                                                 <h4 className="font-semibold text-slate-800">Soal {idx + 1}</h4>
@@ -621,8 +678,7 @@ export default function SiswaCbtHistoryPage({ session, onLogout }) {
                                                                         )}
                                                                     </div>
                                                                 );
-                                                            });
-                                                        })()}
+                                                            })}
                                                     </div>
 
                                                     {/* Analisis Diagnostik AI */}
@@ -630,7 +686,7 @@ export default function SiswaCbtHistoryPage({ session, onLogout }) {
                                                         <div className="mt-8">
                                                             <div className="flex items-center justify-end px-1 mb-1">
                                                                 <span className="text-[11px] text-slate-400 italic">
-                                                                    *Laporan Analisis Diagnostik AI didasarkan pada hasil pengerjaan terbaik (Percobaan ke-{highestAttemptNum || reviewData.riwayat_percobaan?.length || 1})
+                                                                    *Laporan Analisis Diagnostik AI didasarkan pada hasil pengerjaan {isTerbaruMode ? 'terbaru' : 'terbaik'} (Percobaan ke-{highestAttemptNum || reviewData.riwayat_percobaan?.length || 1})
                                                                 </span>
                                                             </div>
                                                             <AnalisisDiagnostikCard analisis={reviewData.analisis_diagnostik} />

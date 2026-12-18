@@ -3,6 +3,7 @@
 namespace App\Http\Controllers\Api;
 
 use App\Http\Controllers\Controller;
+use App\Models\AksesSusulanCbt;
 use App\Models\AnalisisDiagnostik;
 use App\Models\Apresiasi;
 use App\Models\BankSoal;
@@ -688,6 +689,10 @@ class GuruController extends Controller
             ->values()
             ->groupBy('id_siswa');
 
+        $allAksesSusulan = AksesSusulanCbt::where('id_sesi', $id_sesi)
+            ->get()
+            ->keyBy('id_siswa');
+
         // Build soal list with correct answers
         $soalList = $sesi->detailSesiSoal->map(function ($detail) {
             $bs = $detail->bankSoal;
@@ -734,14 +739,7 @@ class GuruController extends Controller
             $highestPercobaan = null;
             if ($percobaanList->isNotEmpty()) {
                 $sudahMengerjakan = true;
-                $highestPercobaan = $percobaanList->sort(function ($a, $b) {
-                    $skorA = (float) $a->total_skor;
-                    $skorB = (float) $b->total_skor;
-                    if ($skorA == $skorB) {
-                        return $b->percobaan_ke <=> $a->percobaan_ke;
-                    }
-                    return $skorB <=> $skorA;
-                })->first();
+                $highestPercobaan = PercobaanCbt::selectEffectiveAttempt($percobaanList, $sesi->normalizedMetodePenilaian());
 
                 $totalSkor = (float) $highestPercobaan->total_skor;
                 $jumlahBenar = $highestPercobaan->jumlah_benar;
@@ -820,6 +818,43 @@ class GuruController extends Controller
                 )
                 : false;
 
+            $aksesSusulanModel = $allAksesSusulan->get($siswa->id_siswa);
+            $aksesSusulanPayload = null;
+            if ($aksesSusulanModel) {
+                $accessEval = $sesi->resolveAccessForSiswa(
+                    $percobaanList->count(),
+                    $sudahMengerjakan,
+                    $aksesSusulanModel
+                );
+
+                if (!$aksesSusulanModel->is_aktif) {
+                    $statusSusulan = $aksesSusulanModel->diikuti_pada ? 'selesai' : 'dicabut';
+                } elseif ($accessEval['batas_percobaan_tercapai'] && $aksesSusulanModel->diikuti_pada !== null) {
+                    $statusSusulan = 'selesai';
+                } elseif ($accessEval['status_waktu'] === 'belum_mulai') {
+                    $statusSusulan = 'terjadwal';
+                } elseif ($accessEval['status_waktu'] === 'berakhir') {
+                    $statusSusulan = $aksesSusulanModel->diikuti_pada !== null ? 'selesai' : 'berakhir';
+                } else {
+                    $statusSusulan = 'aktif';
+                }
+
+                $aksesSusulanPayload = [
+                    'id_akses' => $aksesSusulanModel->id_akses,
+                    'waktu_mulai_susulan' => $aksesSusulanModel->waktu_mulai_susulan,
+                    'waktu_selesai_susulan' => $aksesSusulanModel->waktu_selesai_susulan,
+                    'mode_kuota' => $aksesSusulanModel->mode_kuota,
+                    'kuota_percobaan_susulan' => $aksesSusulanModel->kuota_percobaan_susulan,
+                    'percobaan_awal' => $aksesSusulanModel->percobaan_awal,
+                    'maks_percobaan_efektif' => $accessEval['effective_maks_percobaan'],
+                    'is_aktif' => (bool) $aksesSusulanModel->is_aktif,
+                    'diikuti_pada' => $aksesSusulanModel->diikuti_pada,
+                    'pernah_ikut_susulan' => $aksesSusulanModel->diikuti_pada !== null,
+                    'status_susulan' => $statusSusulan,
+                    'catatan' => $aksesSusulanModel->catatan,
+                ];
+            }
+
             $siswaResults[] = [
                 'id_siswa' => $siswa->id_siswa,
                 'nama_lengkap' => $siswa->nama_lengkap,
@@ -827,6 +862,7 @@ class GuruController extends Controller
                 'status' => $sudahMengerjakan ? 'sudah' : 'belum',
                 'is_locked' => in_array($siswa->id_siswa, $lockedStudentIds),
                 'perlu_validasi' => $perluValidasi,
+                'akses_susulan' => $aksesSusulanPayload,
                 'total_skor' => round($totalSkor, 2),
                 'total_bobot_siswa' => round($totalBobotSiswa, 2),
                 'jumlah_soal_siswa' => $jumlahSoalSiswa,
@@ -838,6 +874,7 @@ class GuruController extends Controller
                 'jumlah_dijawab' => $jawabanSiswa->count(),
                 'jumlah_percobaan' => $jumlahPercobaan,
                 'percobaan_tertinggi' => $highestPercobaan?->percobaan_ke ?? 1,
+                'percobaan_dipakai' => $highestPercobaan?->percobaan_ke ?? 1,
                 'riwayat_percobaan' => $riwayatPercobaan,
                 'detail_jawaban' => $detailJawaban,
                 'analisis_diagnostik' => $analisisRecord ? [
@@ -852,6 +889,14 @@ class GuruController extends Controller
         $sudahCount = count(array_filter($siswaResults, fn($s) => $s['status'] === 'sudah'));
         $belumCount = count($siswaResults) - $sudahCount;
         $rataRata = count($skorSemua) > 0 ? round(array_sum($skorSemua) / count($skorSemua), 2) : 0;
+        $susulanAktifCount = count(array_filter(
+            $siswaResults,
+            fn ($s) => in_array($s['akses_susulan']['status_susulan'] ?? null, ['aktif', 'terjadwal'], true)
+        ));
+        $susulanDiikutiCount = count(array_filter(
+            $siswaResults,
+            fn ($s) => (bool) ($s['akses_susulan']['pernah_ikut_susulan'] ?? false)
+        ));
 
         return response()->json([
             'sesi' => [
@@ -866,12 +911,16 @@ class GuruController extends Controller
                 'target_bobot_total' => (float) ($sesi->target_bobot_total ?: 100),
                 'boleh_ulang' => (bool) $sesi->boleh_ulang,
                 'maks_percobaan' => $sesi->boleh_ulang ? $sesi->maks_percobaan : null,
+                'metode_penilaian' => $sesi->normalizedMetodePenilaian(),
                 'distribusi_paket' => (bool) $sesi->distribusi_paket,
                 'acak_soal' => (bool) $sesi->acak_soal,
                 'acak_opsi' => (bool) $sesi->acak_opsi,
+                'jumlah_soal_tampil' => $sesi->jumlah_soal_tampil,
                 'multi_paket_aktif' => $sesi->isMultiPaketAktif(),
                 'can_manage' => $canManage,
                 'is_wali_readonly' => !$canManage,
+                'susulan_aktif_count' => $susulanAktifCount,
+                'susulan_diikuti_count' => $susulanDiikutiCount,
                 // Komposisi soal per paket (urutan master) untuk dokumen unduhan
                 'paket_groups' => collect($sesi->paketGroups())->map(fn ($g) => [
                     'nama' => $g['nama'],
@@ -1046,8 +1095,9 @@ class GuruController extends Controller
         $newSkor = round((float) $validated['skor'], 2);
         $isCorrect = $newSkor > 0;
         $detailIds = \App\Models\DetailSesiSoal::where('id_sesi', $id_sesi)->pluck('id_detail');
+        $metodePenilaian = $sesi->normalizedMetodePenilaian();
 
-        $result = DB::transaction(function () use ($request, $validated, $id_sesi, $id_detail, $id_siswa, $newSkor, $isCorrect, $detailIds) {
+        $result = DB::transaction(function () use ($request, $validated, $id_sesi, $id_detail, $id_siswa, $newSkor, $isCorrect, $detailIds, $metodePenilaian) {
             $percobaanList = PercobaanCbt::where('id_siswa', $id_siswa)
                 ->where('id_sesi', $id_sesi)
                 ->get()
@@ -1059,14 +1109,7 @@ class GuruController extends Controller
             $highestChanged = false;
 
             if ($percobaanList->isNotEmpty()) {
-                $previousHighest = $percobaanList->sort(function ($a, $b) {
-                    $skorA = (float) $a->total_skor;
-                    $skorB = (float) $b->total_skor;
-                    if ($skorA == $skorB) {
-                        return $b->percobaan_ke <=> $a->percobaan_ke;
-                    }
-                    return $skorB <=> $skorA;
-                })->first();
+                $previousHighest = PercobaanCbt::selectEffectiveAttempt($percobaanList, $metodePenilaian);
                 $previousHighestId = $previousHighest?->id_percobaan;
                 $previousHighestTotal = $previousHighest ? round((float) $previousHighest->total_skor, 2) : null;
 
@@ -1142,14 +1185,7 @@ class GuruController extends Controller
                     ]);
                 }
 
-                $highestPercobaan = $percobaanList->sort(function ($a, $b) {
-                    $skorA = (float) $a->total_skor;
-                    $skorB = (float) $b->total_skor;
-                    if ($skorA == $skorB) {
-                        return $b->percobaan_ke <=> $a->percobaan_ke;
-                    }
-                    return $skorB <=> $skorA;
-                })->first();
+                $highestPercobaan = PercobaanCbt::selectEffectiveAttempt($percobaanList, $metodePenilaian);
 
                 $highestChanged = ($highestPercobaan?->id_percobaan !== $previousHighestId)
                     || ($highestPercobaan?->id_percobaan === $targetPercobaan->id_percobaan && $itemChanged)
@@ -1245,6 +1281,8 @@ class GuruController extends Controller
             'total_skor_baru' => $result['total_skor'],
             'jumlah_benar_baru' => $result['jumlah_benar'],
             'percobaan_tertinggi' => $highestPercobaan?->percobaan_ke ?? 1,
+            'percobaan_dipakai' => $highestPercobaan?->percobaan_ke ?? 1,
+            'metode_penilaian' => $metodePenilaian,
             'perlu_validasi' => $result['highest_changed']
                 ? true
                 : (bool) \Illuminate\Support\Facades\Cache::get("analisis_diagnostik_stale:{$id_sesi}:{$id_siswa}", false),
@@ -1397,6 +1435,8 @@ class GuruController extends Controller
 
         $sesiIds = $paginator->getCollection()->pluck('id_sesi');
         $belumValidasiBySesi = [];
+        $susulanAktifBySesi = [];
+        $susulanDiikutiBySesi = [];
 
         if ($sesiIds->isNotEmpty()) {
             $analisisBySesiSiswa = AnalisisDiagnostik::whereIn('id_sesi', $sesiIds)
@@ -1418,13 +1458,26 @@ class GuruController extends Controller
                     $belumValidasiBySesi[$sid] = ($belumValidasiBySesi[$sid] ?? 0) + 1;
                 }
             }
+
+            $allSusulanRows = AksesSusulanCbt::whereIn('id_sesi', $sesiIds)->get();
+            foreach ($allSusulanRows as $sr) {
+                $sid = (int) $sr->id_sesi;
+                if ($sr->diikuti_pada !== null) {
+                    $susulanDiikutiBySesi[$sid] = ($susulanDiikutiBySesi[$sid] ?? 0) + 1;
+                }
+                if ($sr->is_aktif && $sr->waktu_selesai_susulan && now()->lte($sr->waktu_selesai_susulan)) {
+                    $susulanAktifBySesi[$sid] = ($susulanAktifBySesi[$sid] ?? 0) + 1;
+                }
+            }
         }
 
-        $paginator->getCollection()->transform(function (SesiAsesmen $sesi) use ($managedPairs, $belumValidasiBySesi) {
+        $paginator->getCollection()->transform(function (SesiAsesmen $sesi) use ($managedPairs, $belumValidasiBySesi, $susulanAktifBySesi, $susulanDiikutiBySesi) {
             $canManage = isset($managedPairs["{$sesi->id_kelas}:{$sesi->id_mapel}"]);
             $sesi->setAttribute('can_manage', $canManage);
             $sesi->setAttribute('is_wali_readonly', !$canManage);
             $sesi->setAttribute('belum_validasi_count', $belumValidasiBySesi[$sesi->id_sesi] ?? 0);
+            $sesi->setAttribute('susulan_aktif_count', $susulanAktifBySesi[$sesi->id_sesi] ?? 0);
+            $sesi->setAttribute('susulan_diikuti_count', $susulanDiikutiBySesi[$sesi->id_sesi] ?? 0);
             return $sesi;
         });
 
@@ -1447,10 +1500,12 @@ class GuruController extends Controller
             'target_bobot_total' => ['nullable', 'numeric', 'min:1'],
             'boleh_ulang' => ['sometimes', 'boolean'],
             'maks_percobaan' => ['nullable', 'integer', 'min:2', 'max:100'],
+            'metode_penilaian' => ['nullable', 'in:tertinggi,terbaru'],
             'tampilkan_kunci' => ['sometimes', 'boolean'],
             'distribusi_paket' => ['sometimes', 'boolean'],
             'acak_soal' => ['sometimes', 'boolean'],
             'acak_opsi' => ['sometimes', 'boolean'],
+            'jumlah_soal_tampil' => ['nullable', 'integer', 'min:1'],
             'soal' => ['required', 'array', 'min:1'],
             'soal.*.id_soal' => ['required', 'integer', 'exists:bank_soal,id_soal'],
             'soal.*.bobot_nilai' => ['required', 'numeric', 'min:0'],
@@ -1480,8 +1535,25 @@ class GuruController extends Controller
         $guruId = $request->user()->guru->id_guru;
         $this->ensureGuruMengampuKelasDanMapel($guruId, (int) $data['id_kelas'], (int) $data['id_mapel']);
 
-        $sesiAsesmen = \Illuminate\Support\Facades\DB::transaction(function () use ($data) {
+        $totalSoalDipilih = count($data['soal']);
+        $jumlahSoalTampilRaw = !empty($data['jumlah_soal_tampil']) ? (int) $data['jumlah_soal_tampil'] : null;
+        if ($jumlahSoalTampilRaw !== null && $jumlahSoalTampilRaw > $totalSoalDipilih) {
+            return response()->json([
+                'message' => "Jumlah soal tampil acak ({$jumlahSoalTampilRaw}) tidak boleh melebihi total soal yang dipilih ({$totalSoalDipilih}).",
+                'errors' => [
+                    'jumlah_soal_tampil' => ["Jumlah soal tampil acak tidak boleh melebihi total soal yang dipilih ({$totalSoalDipilih})."],
+                ],
+            ], 422);
+        }
+        $jumlahSoalTampil = ($jumlahSoalTampilRaw !== null && $jumlahSoalTampilRaw < $totalSoalDipilih)
+            ? $jumlahSoalTampilRaw
+            : null;
+
+        $sesiAsesmen = \Illuminate\Support\Facades\DB::transaction(function () use ($data, $jumlahSoalTampil) {
             $bolehUlang = (bool) ($data['boleh_ulang'] ?? false);
+            $metodePenilaian = $bolehUlang && (($data['metode_penilaian'] ?? 'tertinggi') === 'terbaru')
+                ? 'terbaru'
+                : 'tertinggi';
             $sesi = SesiAsesmen::create([
                 'id_kelas' => $data['id_kelas'],
                 'id_mapel' => $data['id_mapel'],
@@ -1493,10 +1565,12 @@ class GuruController extends Controller
                 'target_bobot_total' => $data['target_bobot_total'] ?? 100,
                 'boleh_ulang' => $bolehUlang,
                 'maks_percobaan' => $bolehUlang && !empty($data['maks_percobaan']) ? (int) $data['maks_percobaan'] : null,
+                'metode_penilaian' => $metodePenilaian,
                 'tampilkan_kunci' => $data['tampilkan_kunci'] ?? true,
                 'distribusi_paket' => $data['distribusi_paket'] ?? false,
                 'acak_soal' => $data['acak_soal'] ?? false,
                 'acak_opsi' => $data['acak_opsi'] ?? false,
+                'jumlah_soal_tampil' => $jumlahSoalTampil,
                 'token' => $data['token'] ?? strtoupper(\Illuminate\Support\Str::random(6)),
             ]);
 
@@ -1690,10 +1764,12 @@ class GuruController extends Controller
             'target_bobot_total' => ['nullable', 'numeric', 'min:1'],
             'boleh_ulang' => ['sometimes', 'boolean'],
             'maks_percobaan' => ['nullable', 'integer', 'min:2', 'max:100'],
+            'metode_penilaian' => ['nullable', 'in:tertinggi,terbaru'],
             'tampilkan_kunci' => ['sometimes', 'boolean'],
             'distribusi_paket' => ['sometimes', 'boolean'],
             'acak_soal' => ['sometimes', 'boolean'],
             'acak_opsi' => ['sometimes', 'boolean'],
+            'jumlah_soal_tampil' => ['nullable', 'integer', 'min:1'],
             'soal' => ['required', 'array', 'min:1'],
             'soal.*.id_soal' => ['required', 'integer', 'exists:bank_soal,id_soal'],
             'soal.*.bobot_nilai' => ['required', 'numeric', 'min:0'],
@@ -1723,13 +1799,35 @@ class GuruController extends Controller
         $guruId = $request->user()->guru->id_guru;
         $this->ensureGuruMengampuKelasDanMapel($guruId, (int) $data['id_kelas'], (int) $data['id_mapel']);
 
-        $sesiAsesmen = \Illuminate\Support\Facades\DB::transaction(function () use ($sesi, $data) {
+        $totalSoalDipilih = count($data['soal']);
+        $jumlahSoalTampilRaw = array_key_exists('jumlah_soal_tampil', $data)
+            ? (!empty($data['jumlah_soal_tampil']) ? (int) $data['jumlah_soal_tampil'] : null)
+            : $sesi->jumlah_soal_tampil;
+        if ($jumlahSoalTampilRaw !== null && $jumlahSoalTampilRaw > $totalSoalDipilih) {
+            return response()->json([
+                'message' => "Jumlah soal tampil acak ({$jumlahSoalTampilRaw}) tidak boleh melebihi total soal yang dipilih ({$totalSoalDipilih}).",
+                'errors' => [
+                    'jumlah_soal_tampil' => ["Jumlah soal tampil acak tidak boleh melebihi total soal yang dipilih ({$totalSoalDipilih})."],
+                ],
+            ], 422);
+        }
+        $jumlahSoalTampil = ($jumlahSoalTampilRaw !== null && $jumlahSoalTampilRaw < $totalSoalDipilih)
+            ? $jumlahSoalTampilRaw
+            : null;
+
+        $sesiAsesmen = \Illuminate\Support\Facades\DB::transaction(function () use ($sesi, $data, $jumlahSoalTampil) {
+            $previousMetode = $sesi->normalizedMetodePenilaian();
             $bolehUlang = (bool) ($data['boleh_ulang'] ?? $sesi->boleh_ulang);
             $maksPercobaan = $bolehUlang
                 ? (array_key_exists('maks_percobaan', $data)
                     ? (!empty($data['maks_percobaan']) ? (int) $data['maks_percobaan'] : null)
                     : $sesi->maks_percobaan)
                 : null;
+            $metodePenilaian = $bolehUlang
+                ? (array_key_exists('metode_penilaian', $data)
+                    ? (($data['metode_penilaian'] === 'terbaru') ? 'terbaru' : 'tertinggi')
+                    : $previousMetode)
+                : 'tertinggi';
             $sesi->update([
                 'id_kelas' => $data['id_kelas'],
                 'id_mapel' => $data['id_mapel'],
@@ -1741,10 +1839,12 @@ class GuruController extends Controller
                 'target_bobot_total' => $data['target_bobot_total'] ?? $sesi->target_bobot_total ?? 100,
                 'boleh_ulang' => $bolehUlang,
                 'maks_percobaan' => $maksPercobaan,
+                'metode_penilaian' => $metodePenilaian,
                 'tampilkan_kunci' => $data['tampilkan_kunci'] ?? $sesi->tampilkan_kunci,
                 'distribusi_paket' => $data['distribusi_paket'] ?? $sesi->distribusi_paket ?? false,
                 'acak_soal' => $data['acak_soal'] ?? $sesi->acak_soal ?? false,
                 'acak_opsi' => $data['acak_opsi'] ?? $sesi->acak_opsi ?? false,
+                'jumlah_soal_tampil' => $jumlahSoalTampil,
                 'token' => $data['token'] ?? $sesi->token,
             ]);
 
@@ -1761,6 +1861,11 @@ class GuruController extends Controller
                     ['id_sesi' => $sesi->id_sesi, 'id_soal' => $soal['id_soal']],
                     ['bobot_nilai' => $soal['bobot_nilai']]
                 );
+            }
+
+            // Sinkronisasi ulang skor seluruh siswa jika metode pengambilan nilai berubah
+            if ($previousMetode !== $metodePenilaian) {
+                PercobaanCbt::syncAllStudentsForSession($sesi->id_sesi, $metodePenilaian);
             }
 
             return $sesi->load('bankSoal');
@@ -2311,6 +2416,175 @@ class GuruController extends Controller
         return response()->json([
             'message' => 'Status ujian siswa berhasil dibuka kuncinya. Siswa dapat melanjutkan ujian.',
             'rows_updated' => $updated
+        ]);
+    }
+
+    /**
+     * Membuka atau memperbarui akses ujian susulan per-siswa (single maupun batch)
+     * tanpa mengubah jadwal utama sesi_asesmen.
+     */
+    public function upsertAksesSusulan(Request $request, int $id_sesi): JsonResponse
+    {
+        $guruId = $request->user()->guru->id_guru;
+        $sesi = SesiAsesmen::findOrFail($id_sesi);
+        $this->ensureGuruBolehKelolaSesi(
+            $guruId,
+            $sesi,
+            'Anda hanya memiliki akses pantau (read-only) dan tidak dapat membuka akses susulan untuk sesi guru lain.'
+        );
+
+        $data = $request->validate([
+            'siswa_ids' => ['required', 'array', 'min:1'],
+            'siswa_ids.*' => ['required', 'integer', 'distinct'],
+            'waktu_mulai_susulan' => ['required', 'date'],
+            'waktu_selesai_susulan' => ['required', 'date', 'after:waktu_mulai_susulan'],
+            'mode_kuota' => ['nullable', Rule::in(['batasi', 'ikuti_sesi'])],
+            'kuota_percobaan_susulan' => ['nullable', 'integer', 'min:1', 'max:20'],
+            'catatan' => ['nullable', 'string', 'max:255'],
+        ]);
+
+        $siswaIds = array_values(array_unique(array_map('intval', $data['siswa_ids'])));
+        $validSiswaIds = KelasSiswa::query()
+            ->where('id_kelas', $sesi->id_kelas)
+            ->where('is_aktif', true)
+            ->whereIn('id_siswa', $siswaIds)
+            ->pluck('id_siswa')
+            ->map(fn ($id) => (int) $id)
+            ->all();
+
+        $invalidIds = array_diff($siswaIds, $validSiswaIds);
+        if (!empty($invalidIds)) {
+            return response()->json([
+                'message' => 'Terdapat siswa yang bukan anggota aktif kelas pada sesi ujian ini.',
+            ], 422);
+        }
+
+        $modeKuota = $data['mode_kuota'] ?? 'batasi';
+        $kuotaSusulan = $modeKuota === 'batasi'
+            ? (int) ($data['kuota_percobaan_susulan'] ?? 1)
+            : (!empty($data['kuota_percobaan_susulan']) ? (int) $data['kuota_percobaan_susulan'] : null);
+        $catatan = isset($data['catatan']) && trim((string) $data['catatan']) !== ''
+            ? trim((string) $data['catatan'])
+            : null;
+        $penggunaId = $request->user()->id_pengguna;
+
+        $percobaanCounts = PercobaanCbt::query()
+            ->where('id_sesi', $id_sesi)
+            ->whereIn('id_siswa', $siswaIds)
+            ->selectRaw('id_siswa, COUNT(*) as total')
+            ->groupBy('id_siswa')
+            ->pluck('total', 'id_siswa');
+
+        $analisisIds = AnalisisDiagnostik::query()
+            ->where('id_sesi', $id_sesi)
+            ->whereIn('id_siswa', $siswaIds)
+            ->pluck('id_siswa')
+            ->map(fn ($id) => (int) $id)
+            ->all();
+
+        $savedRecords = [];
+        DB::transaction(function () use (
+            $id_sesi,
+            $siswaIds,
+            $data,
+            $modeKuota,
+            $kuotaSusulan,
+            $catatan,
+            $penggunaId,
+            $percobaanCounts,
+            $analisisIds,
+            &$savedRecords
+        ) {
+            foreach ($siswaIds as $idSiswa) {
+                $existing = AksesSusulanCbt::where('id_sesi', $id_sesi)
+                    ->where('id_siswa', $idSiswa)
+                    ->first();
+
+                $countNow = (int) ($percobaanCounts[$idSiswa] ?? 0);
+                if ($countNow === 0 && in_array($idSiswa, $analisisIds, true)) {
+                    $countNow = 1;
+                }
+
+                // Pertahankan percobaan_awal jika sedang mengedit jadwal susulan aktif yang belum dipakai,
+                // namun perbarui snapshot jika akses baru dibuka atau dibuka kembali setelah sebelumnya selesai/dicabut.
+                $percobaanAwal = $countNow;
+                if ($existing && $existing->is_aktif && $existing->diikuti_pada === null) {
+                    $percobaanAwal = min((int) $existing->percobaan_awal, $countNow);
+                }
+
+                if ($existing) {
+                    $existing->forceFill([
+                        'waktu_mulai_susulan' => $data['waktu_mulai_susulan'],
+                        'waktu_selesai_susulan' => $data['waktu_selesai_susulan'],
+                        'mode_kuota' => $modeKuota,
+                        'kuota_percobaan_susulan' => $kuotaSusulan,
+                        'percobaan_awal' => $percobaanAwal,
+                        'is_aktif' => true,
+                        'catatan' => $catatan,
+                        'dibuka_oleh' => $penggunaId,
+                    ])->save();
+                    $savedRecords[] = $existing;
+                } else {
+                    $savedRecords[] = AksesSusulanCbt::create([
+                        'id_sesi' => $id_sesi,
+                        'id_siswa' => $idSiswa,
+                        'waktu_mulai_susulan' => $data['waktu_mulai_susulan'],
+                        'waktu_selesai_susulan' => $data['waktu_selesai_susulan'],
+                        'mode_kuota' => $modeKuota,
+                        'kuota_percobaan_susulan' => $kuotaSusulan,
+                        'percobaan_awal' => $percobaanAwal,
+                        'is_aktif' => true,
+                        'catatan' => $catatan,
+                        'dibuka_oleh' => $penggunaId,
+                    ]);
+                }
+            }
+        });
+
+        return response()->json([
+            'message' => count($savedRecords) === 1
+                ? 'Akses ujian susulan berhasil disimpan.'
+                : 'Akses ujian susulan berhasil disimpan untuk ' . count($savedRecords) . ' siswa.',
+            'data' => $savedRecords,
+        ], 200);
+    }
+
+    /**
+     * Mencabut akses ujian susulan seorang siswa.
+     * Jika siswa sudah pernah mengikuti ujian susulan (diikuti_pada terisi),
+     * akses dinonaktifkan (is_aktif = false) agar penanda riwayat susulan tetap tersimpan permanen.
+     */
+    public function revokeAksesSusulan(Request $request, int $id_sesi, int $id_siswa): JsonResponse
+    {
+        $guruId = $request->user()->guru->id_guru;
+        $sesi = SesiAsesmen::findOrFail($id_sesi);
+        $this->ensureGuruBolehKelolaSesi(
+            $guruId,
+            $sesi,
+            'Anda hanya memiliki akses pantau (read-only) dan tidak dapat mencabut akses susulan untuk sesi guru lain.'
+        );
+
+        $akses = AksesSusulanCbt::where('id_sesi', $id_sesi)
+            ->where('id_siswa', $id_siswa)
+            ->first();
+
+        if (!$akses) {
+            return response()->json(['message' => 'Data akses susulan siswa tidak ditemukan.'], 404);
+        }
+
+        if ($akses->diikuti_pada !== null) {
+            $akses->forceFill(['is_aktif' => false])->save();
+            return response()->json([
+                'message' => 'Akses susulan ditutup. Penanda riwayat bahwa siswa pernah mengikuti ujian susulan tetap dipertahankan.',
+                'preserved_history' => true,
+            ]);
+        }
+
+        $akses->delete();
+
+        return response()->json([
+            'message' => 'Akses ujian susulan siswa berhasil dicabut.',
+            'preserved_history' => false,
         ]);
     }
 

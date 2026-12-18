@@ -1634,6 +1634,698 @@ class GuruWorkspaceTest extends TestCase
         $this->assertSame($seenOptions, $reviewRes->json('riwayat_percobaan.0.data_jawaban.0.opsi_jawaban'));
     }
 
+    public function test_akses_susulan_cbt_restricts_normal_students_and_tracks_permanent_susulan_marker(): void
+    {
+        \Illuminate\Support\Facades\Queue::fake();
+
+        $guruUser = $this->makeUser('guru', 'guru_susulan_1', 'Guru Susulan', ['nip' => '198801012026018001']);
+        $siswaNormalSudah = $this->makeUser('siswa', 'siswa_normal_sudah', 'Siswa Normal Sudah', ['nisn' => '8000000001']);
+        $siswaNormalBelum = $this->makeUser('siswa', 'siswa_normal_belum', 'Siswa Normal Belum', ['nisn' => '8000000002']);
+        $siswaSusulan = $this->makeUser('siswa', 'siswa_susulan_a', 'Siswa Susulan A', ['nisn' => '8000000003']);
+
+        $kelas = Kelas::create([
+            'nama_kelas' => 'XI IPA Susulan',
+            'tahun_ajaran' => '2026/2027',
+            'id_guru_wali' => $guruUser->guru->id_guru,
+        ]);
+        $mapel = MataPelajaran::create([
+            'nama_mapel' => 'Fisika',
+            'tingkat' => 'XI',
+        ]);
+
+        foreach ([$siswaNormalSudah, $siswaNormalBelum, $siswaSusulan] as $swUser) {
+            KelasSiswa::create([
+                'id_siswa' => $swUser->siswa->id_siswa,
+                'id_kelas' => $kelas->id_kelas,
+                'tahun_ajaran' => '2026/2027',
+                'tanggal_masuk' => now()->toDateString(),
+                'is_aktif' => true,
+            ]);
+        }
+
+        PenugasanPembelajaran::create([
+            'id_kelas' => $kelas->id_kelas,
+            'id_mapel' => $mapel->id_mapel,
+            'id_guru' => $guruUser->guru->id_guru,
+            'tahun_ajaran' => '2026/2027',
+            'is_aktif' => true,
+        ]);
+
+        $soal = \App\Models\BankSoal::create([
+            'created_by' => $guruUser->id_pengguna,
+            'id_mapel' => $mapel->id_mapel,
+            'isi_soal' => 'Satuan SI untuk gaya adalah?',
+            'jenis_soal' => 'pilihan_ganda',
+            'opsi_jawaban' => ['Newton', 'Joule', 'Watt', 'Pascal'],
+            'kunci_jawaban' => 'Newton',
+            'topik_materi' => 'Dinamika',
+            'level_kognitif' => 'C1',
+        ]);
+
+        $guruToken = $this->loginToken('guru_susulan_1');
+        $normalSudahToken = $this->loginToken('siswa_normal_sudah');
+        $normalBelumToken = $this->loginToken('siswa_normal_belum');
+        $susulanToken = $this->loginToken('siswa_susulan_a');
+
+        // Buat sesi aktif sementara agar siswaNormalSudah bisa submit 1x di hari "Selasa"
+        app('auth')->forgetGuards();
+        $createRes = $this->withToken($guruToken)->postJson('/api/guru/sesi-asesmen', [
+            'id_kelas' => $kelas->id_kelas,
+            'id_mapel' => $mapel->id_mapel,
+            'tipe_soal' => 'UH Dinamika',
+            'jenis_asesmen' => 'ujian',
+            'waktu_mulai' => now()->subHours(2)->toIso8601String(),
+            'waktu_selesai' => now()->addHour()->toIso8601String(),
+            'durasi_menit' => 60,
+            'boleh_ulang' => true,
+            'maks_percobaan' => 3,
+            'soal' => [['id_soal' => $soal->id_soal, 'bobot_nilai' => 100]],
+        ])->assertCreated();
+
+        $idSesi = $createRes->json('id_sesi');
+        $sesi = \App\Models\SesiAsesmen::findOrFail($idSesi);
+        $sesi->update(['token' => null]);
+        $idDetail = $sesi->detailSesiSoal()->first()->id_detail;
+
+        // Siswa normal submit 1x (masih punya sisa 2 percobaan di sesi boleh_ulang=true)
+        app('auth')->forgetGuards();
+        $this->withToken($normalSudahToken)->postJson("/api/siswa/cbt/{$idSesi}/submit", [
+            'jawaban' => [['id_detail' => $idDetail, 'teks_jawaban' => 'Newton']],
+        ])->assertOk();
+
+        // Sekarang jadwal utama (Selasa) sudah BERAKHIR!
+        $sesi->update([
+            'waktu_mulai' => now()->subDays(1)->subHours(2),
+            'waktu_selesai' => now()->subDays(1),
+        ]);
+
+        // 1. Guru membuka akses susulan terjadwal (2 jam lagi) untuk siswaSusulan saja
+        app('auth')->forgetGuards();
+        $this->withToken($guruToken)->postJson("/api/guru/sesi-asesmen/{$idSesi}/susulan", [
+            'siswa_ids' => [$siswaSusulan->siswa->id_siswa],
+            'waktu_mulai_susulan' => now()->addHours(2)->toIso8601String(),
+            'waktu_selesai_susulan' => now()->addHours(4)->toIso8601String(),
+            'mode_kuota' => 'batasi',
+            'kuota_percobaan_susulan' => 1,
+            'catatan' => 'Sakit hari Selasa',
+        ])->assertOk();
+
+        // 2. Siswa normal (meski boleh_ulang=true & sisa percobaan masih 2) HARUS ditolak 403
+        app('auth')->forgetGuards();
+        $this->withToken($normalSudahToken)->getJson("/api/siswa/cbt/{$idSesi}")
+            ->assertForbidden()
+            ->assertJsonPath('waktu_habis', true);
+
+        app('auth')->forgetGuards();
+        $this->withToken($normalSudahToken)->postJson("/api/siswa/cbt/{$idSesi}/save-answer", [
+            'id_detail' => $idDetail,
+            'teks_jawaban' => 'Newton',
+        ])->assertForbidden();
+
+        // 3. Siswa normal yang belum mengerjakan juga HARUS ditolak 403
+        app('auth')->forgetGuards();
+        $this->withToken($normalBelumToken)->getJson("/api/siswa/cbt/{$idSesi}")
+            ->assertForbidden()
+            ->assertJsonPath('waktu_habis', true);
+
+        // 4. Siswa susulan di luar jam susulan (belum mulai) ditolak 403 belum_mulai
+        //    dan TIDAK muncul prematur sebagai Terlewat di riwayat CBT
+        app('auth')->forgetGuards();
+        $this->withToken($susulanToken)->getJson("/api/siswa/cbt/{$idSesi}")
+            ->assertForbidden()
+            ->assertJsonPath('belum_mulai', true)
+            ->assertJsonPath('is_susulan', true);
+
+        app('auth')->forgetGuards();
+        $riwayatSebelum = $this->withToken($susulanToken)->getJson('/api/siswa/cbt/riwayat')->assertOk();
+        $this->assertNull(collect($riwayatSebelum->json('data'))->firstWhere('id_sesi', $idSesi));
+
+        // 5. Guru geser jadwal susulan menjadi aktif sekarang
+        app('auth')->forgetGuards();
+        $this->withToken($guruToken)->postJson("/api/guru/sesi-asesmen/{$idSesi}/susulan", [
+            'siswa_ids' => [$siswaSusulan->siswa->id_siswa],
+            'waktu_mulai_susulan' => now()->subMinutes(10)->toIso8601String(),
+            'waktu_selesai_susulan' => now()->addHours(1)->toIso8601String(),
+            'mode_kuota' => 'batasi',
+            'kuota_percobaan_susulan' => 1,
+            'catatan' => 'Sakit hari Selasa',
+        ])->assertOk();
+
+        // Cek activeSessions siswaSusulan: is_susulan=true, maks_percobaan_efektif=1
+        app('auth')->forgetGuards();
+        $activeRes = $this->withToken($susulanToken)->getJson('/api/siswa/sesi-asesmen/aktif')->assertOk();
+        $susulanRow = collect($activeRes->json('data'))->firstWhere('id_sesi', $idSesi);
+        $this->assertTrue($susulanRow['is_susulan']);
+        $this->assertEquals(1, $susulanRow['maks_percobaan_efektif']);
+        $this->assertFalse($susulanRow['batas_percobaan_tercapai']);
+
+        // Siswa susulan bisa buka CBT, auto-save, dan submit
+        app('auth')->forgetGuards();
+        $this->withToken($susulanToken)->getJson("/api/siswa/cbt/{$idSesi}")
+            ->assertOk()
+            ->assertJsonPath('sesi.is_susulan', true)
+            ->assertJsonPath('sesi.catatan_susulan', 'Sakit hari Selasa');
+
+        app('auth')->forgetGuards();
+        $this->withToken($susulanToken)->postJson("/api/siswa/cbt/{$idSesi}/save-answer", [
+            'id_detail' => $idDetail,
+            'teks_jawaban' => 'Newton',
+        ])->assertOk();
+
+        app('auth')->forgetGuards();
+        $this->withToken($susulanToken)->postJson("/api/siswa/cbt/{$idSesi}/submit", [
+            'jawaban' => [['id_detail' => $idDetail, 'teks_jawaban' => 'Newton']],
+        ])->assertOk()->assertJsonPath('sesi.is_susulan', true);
+
+        // 6. Setelah submit 1x (mode batasi kuota 1), percobaan ke-2 HARUS ditolak 403 meski sesi utama boleh_ulang=true!
+        app('auth')->forgetGuards();
+        $this->withToken($susulanToken)->getJson("/api/siswa/cbt/{$idSesi}")
+            ->assertForbidden()
+            ->assertJsonPath('batas_percobaan_tercapai', true);
+
+        // 7. Guru Detail menampilkan penanda permanen pernah_ikut_susulan=true
+        app('auth')->forgetGuards();
+        $detailRes = $this->withToken($guruToken)->getJson("/api/guru/sesi-asesmen/{$idSesi}/detail")->assertOk();
+        $detailRes->assertJsonPath('sesi.susulan_diikuti_count', 1);
+        $siswaSusulanRow = collect($detailRes->json('siswa'))->firstWhere('id_siswa', $siswaSusulan->siswa->id_siswa);
+        $this->assertTrue($siswaSusulanRow['akses_susulan']['pernah_ikut_susulan']);
+        $this->assertNotNull($siswaSusulanRow['akses_susulan']['diikuti_pada']);
+        $this->assertEquals('Sakit hari Selasa', $siswaSusulanRow['akses_susulan']['catatan']);
+
+        // 8. Meski guru mencabut akses susulan setelah dikerjakan, penanda permanen TETAP dipertahankan!
+        app('auth')->forgetGuards();
+        $this->withToken($guruToken)->deleteJson("/api/guru/sesi-asesmen/{$idSesi}/susulan/{$siswaSusulan->siswa->id_siswa}")
+            ->assertOk()
+            ->assertJsonPath('preserved_history', true);
+
+        app('auth')->forgetGuards();
+        $detailAfterRevoke = $this->withToken($guruToken)->getJson("/api/guru/sesi-asesmen/{$idSesi}/detail")->assertOk();
+        $rowAfterRevoke = collect($detailAfterRevoke->json('siswa'))->firstWhere('id_siswa', $siswaSusulan->siswa->id_siswa);
+        $this->assertTrue($rowAfterRevoke['akses_susulan']['pernah_ikut_susulan']);
+        $this->assertFalse($rowAfterRevoke['akses_susulan']['is_aktif']);
+
+        // Riwayat CBT siswa juga menampilkan diikuti_susulan=true
+        app('auth')->forgetGuards();
+        $riwayatSesudah = $this->withToken($susulanToken)->getJson('/api/siswa/cbt/riwayat')->assertOk();
+        $riwayatItem = collect($riwayatSesudah->json('data'))->firstWhere('id_sesi', $idSesi);
+        $this->assertNotNull($riwayatItem);
+        $this->assertTrue($riwayatItem['diikuti_susulan']);
+    }
+
+    public function test_akses_susulan_cbt_flexible_retake_remedial_and_revoke_unused(): void
+    {
+        \Illuminate\Support\Facades\Queue::fake();
+
+        $guruUser = $this->makeUser('guru', 'guru_susulan_2', 'Guru Susulan 2', ['nip' => '198801012026018002']);
+        $siswaIkuti = $this->makeUser('siswa', 'siswa_ikuti_sesi', 'Siswa Ikuti Sesi', ['nisn' => '8000000011']);
+        $siswaRemedial = $this->makeUser('siswa', 'siswa_remedial', 'Siswa Remedial', ['nisn' => '8000000012']);
+        $siswaBatal = $this->makeUser('siswa', 'siswa_batal_susulan', 'Siswa Batal Susulan', ['nisn' => '8000000013']);
+
+        $kelas = Kelas::create([
+            'nama_kelas' => 'XI IPA Fleksibel',
+            'tahun_ajaran' => '2026/2027',
+            'id_guru_wali' => $guruUser->guru->id_guru,
+        ]);
+        $mapel = MataPelajaran::create([
+            'nama_mapel' => 'Kimia',
+            'tingkat' => 'XI',
+        ]);
+
+        foreach ([$siswaIkuti, $siswaRemedial, $siswaBatal] as $swUser) {
+            KelasSiswa::create([
+                'id_siswa' => $swUser->siswa->id_siswa,
+                'id_kelas' => $kelas->id_kelas,
+                'tahun_ajaran' => '2026/2027',
+                'tanggal_masuk' => now()->toDateString(),
+                'is_aktif' => true,
+            ]);
+        }
+
+        PenugasanPembelajaran::create([
+            'id_kelas' => $kelas->id_kelas,
+            'id_mapel' => $mapel->id_mapel,
+            'id_guru' => $guruUser->guru->id_guru,
+            'tahun_ajaran' => '2026/2027',
+            'is_aktif' => true,
+        ]);
+
+        $soal = \App\Models\BankSoal::create([
+            'created_by' => $guruUser->id_pengguna,
+            'id_mapel' => $mapel->id_mapel,
+            'isi_soal' => 'Rumus kimia air adalah?',
+            'jenis_soal' => 'pilihan_ganda',
+            'opsi_jawaban' => ['H2O', 'CO2', 'O2', 'NaCl'],
+            'kunci_jawaban' => 'H2O',
+            'topik_materi' => 'Senyawa',
+            'level_kognitif' => 'C1',
+        ]);
+
+        $guruToken = $this->loginToken('guru_susulan_2');
+        $ikutiToken = $this->loginToken('siswa_ikuti_sesi');
+        $remedialToken = $this->loginToken('siswa_remedial');
+
+        app('auth')->forgetGuards();
+        $createRes = $this->withToken($guruToken)->postJson('/api/guru/sesi-asesmen', [
+            'id_kelas' => $kelas->id_kelas,
+            'id_mapel' => $mapel->id_mapel,
+            'tipe_soal' => 'UH Kimia',
+            'jenis_asesmen' => 'ujian',
+            'waktu_mulai' => now()->subHours(2)->toIso8601String(),
+            'waktu_selesai' => now()->addHour()->toIso8601String(),
+            'durasi_menit' => 60,
+            'boleh_ulang' => true,
+            'maks_percobaan' => 2,
+            'soal' => [['id_soal' => $soal->id_soal, 'bobot_nilai' => 100]],
+        ])->assertCreated();
+
+        $idSesi = $createRes->json('id_sesi');
+        $sesi = \App\Models\SesiAsesmen::findOrFail($idSesi);
+        $sesi->update(['token' => null]);
+        $idDetail = $sesi->detailSesiSoal()->first()->id_detail;
+
+        // siswaRemedial sempat submit 1x (jawaban salah -> skor 0) saat jadwal utama
+        app('auth')->forgetGuards();
+        $this->withToken($remedialToken)->postJson("/api/siswa/cbt/{$idSesi}/submit", [
+            'jawaban' => [['id_detail' => $idDetail, 'teks_jawaban' => 'CO2']],
+        ])->assertOk()->assertJsonPath('total_skor', 0);
+
+        // Tutup jadwal utama
+        $sesi->update([
+            'waktu_mulai' => now()->subDays(1)->subHours(2),
+            'waktu_selesai' => now()->subDays(1),
+        ]);
+
+        // A. siswaIkuti dibukakan mode 'ikuti_sesi' -> dapat jatah maks_percobaan sesi (2x)
+        app('auth')->forgetGuards();
+        $this->withToken($guruToken)->postJson("/api/guru/sesi-asesmen/{$idSesi}/susulan", [
+            'siswa_ids' => [$siswaIkuti->siswa->id_siswa],
+            'waktu_mulai_susulan' => now()->subMinutes(10)->toIso8601String(),
+            'waktu_selesai_susulan' => now()->addHours(1)->toIso8601String(),
+            'mode_kuota' => 'ikuti_sesi',
+            'catatan' => 'Izin lomba',
+        ])->assertOk();
+
+        app('auth')->forgetGuards();
+        $this->withToken($ikutiToken)->postJson("/api/siswa/cbt/{$idSesi}/submit", [
+            'jawaban' => [['id_detail' => $idDetail, 'teks_jawaban' => 'CO2']],
+        ])->assertOk();
+
+        app('auth')->forgetGuards();
+        $this->withToken($ikutiToken)->postJson("/api/siswa/cbt/{$idSesi}/submit", [
+            'jawaban' => [['id_detail' => $idDetail, 'teks_jawaban' => 'H2O']],
+        ])->assertOk()->assertJsonPath('total_skor', 100);
+
+        // Percobaan ke-3 siswaIkuti ditolak
+        app('auth')->forgetGuards();
+        $this->withToken($ikutiToken)->getJson("/api/siswa/cbt/{$idSesi}")
+            ->assertForbidden()
+            ->assertJsonPath('batas_percobaan_tercapai', true);
+
+        // B. siswaRemedial (percobaan_awal = 1) + batasi kuota 1 -> batas efektif = 2x, nilai tertinggi disinkronkan!
+        app('auth')->forgetGuards();
+        $this->withToken($guruToken)->postJson("/api/guru/sesi-asesmen/{$idSesi}/susulan", [
+            'siswa_ids' => [$siswaRemedial->siswa->id_siswa, $siswaBatal->siswa->id_siswa],
+            'waktu_mulai_susulan' => now()->subMinutes(10)->toIso8601String(),
+            'waktu_selesai_susulan' => now()->addHours(1)->toIso8601String(),
+            'mode_kuota' => 'batasi',
+            'kuota_percobaan_susulan' => 1,
+            'catatan' => 'Remedial mati lampu',
+        ])->assertOk();
+
+        app('auth')->forgetGuards();
+        $this->withToken($remedialToken)->getJson("/api/siswa/cbt/{$idSesi}")
+            ->assertOk()
+            ->assertJsonPath('sesi.maks_percobaan', 2)
+            ->assertJsonPath('jawaban_tersimpan', []);
+
+        app('auth')->forgetGuards();
+        $this->withToken($remedialToken)->postJson("/api/siswa/cbt/{$idSesi}/submit", [
+            'jawaban' => [['id_detail' => $idDetail, 'teks_jawaban' => 'H2O']],
+        ])->assertOk()
+            ->assertJsonPath('total_skor', 100)
+            ->assertJsonPath('percobaan_ke', 2);
+
+        // Percobaan ke-3 siswaRemedial ditolak
+        app('auth')->forgetGuards();
+        $this->withToken($remedialToken)->getJson("/api/siswa/cbt/{$idSesi}")
+            ->assertForbidden()
+            ->assertJsonPath('batas_percobaan_tercapai', true);
+
+        // C. Cabut akses siswaBatal (belum dipakai) -> terhapus bersih (preserved_history = false)
+        app('auth')->forgetGuards();
+        $this->withToken($guruToken)->deleteJson("/api/guru/sesi-asesmen/{$idSesi}/susulan/{$siswaBatal->siswa->id_siswa}")
+            ->assertOk()
+            ->assertJsonPath('preserved_history', false);
+
+        app('auth')->forgetGuards();
+        $detail = $this->withToken($guruToken)->getJson("/api/guru/sesi-asesmen/{$idSesi}/detail")->assertOk();
+        $batalRow = collect($detail->json('siswa'))->firstWhere('id_siswa', $siswaBatal->siswa->id_siswa);
+        $this->assertNull($batalRow['akses_susulan']);
+    }
+
+    public function test_metode_penilaian_terbaru_vs_tertinggi_syncs_scores_on_submit_edit_and_manual_grading(): void
+    {
+        \Illuminate\Support\Facades\Queue::fake();
+
+        $guruUser = $this->makeUser('guru', 'guru_metode_nilai', 'Guru Metode', ['nip' => '198801012026019001']);
+        $siswaUser = $this->makeUser('siswa', 'siswa_metode_nilai', 'Siswa Metode', ['nisn' => '9000000001']);
+
+        $kelas = Kelas::create([
+            'nama_kelas' => 'XII IPA Metode',
+            'tahun_ajaran' => '2026/2027',
+            'id_guru_wali' => $guruUser->guru->id_guru,
+        ]);
+        $mapel = MataPelajaran::create([
+            'nama_mapel' => 'Biologi',
+            'tingkat' => 'XII',
+        ]);
+
+        KelasSiswa::create([
+            'id_siswa' => $siswaUser->siswa->id_siswa,
+            'id_kelas' => $kelas->id_kelas,
+            'tahun_ajaran' => '2026/2027',
+            'tanggal_masuk' => now()->toDateString(),
+            'is_aktif' => true,
+        ]);
+
+        PenugasanPembelajaran::create([
+            'id_kelas' => $kelas->id_kelas,
+            'id_mapel' => $mapel->id_mapel,
+            'id_guru' => $guruUser->guru->id_guru,
+            'tahun_ajaran' => '2026/2027',
+            'is_aktif' => true,
+        ]);
+
+        $soalPg = \App\Models\BankSoal::create([
+            'created_by' => $guruUser->id_pengguna,
+            'id_mapel' => $mapel->id_mapel,
+            'isi_soal' => 'Organel penghasil energi sel adalah?',
+            'jenis_soal' => 'pilihan_ganda',
+            'opsi_jawaban' => ['Mitokondria', 'Ribosom', 'Lisosom', 'Vakuola'],
+            'kunci_jawaban' => 'Mitokondria',
+            'topik_materi' => 'Sel',
+            'level_kognitif' => 'C1',
+        ]);
+
+        $soalEsai = \App\Models\BankSoal::create([
+            'created_by' => $guruUser->id_pengguna,
+            'id_mapel' => $mapel->id_mapel,
+            'isi_soal' => 'Jelaskan fungsi mitokondria secara singkat.',
+            'jenis_soal' => 'esai',
+            'opsi_jawaban' => [],
+            'kunci_jawaban' => 'Respirasi sel menghasilkan ATP',
+            'topik_materi' => 'Sel',
+            'level_kognitif' => 'C2',
+        ]);
+
+        $guruToken = $this->loginToken('guru_metode_nilai');
+        $siswaToken = $this->loginToken('siswa_metode_nilai');
+
+        $basePayload = [
+            'id_kelas' => $kelas->id_kelas,
+            'id_mapel' => $mapel->id_mapel,
+            'tipe_soal' => 'UH Biologi Metode',
+            'jenis_asesmen' => 'ujian',
+            'waktu_mulai' => now()->subMinutes(15)->toIso8601String(),
+            'waktu_selesai' => now()->addHours(2)->toIso8601String(),
+            'durasi_menit' => 60,
+            'boleh_ulang' => true,
+            'maks_percobaan' => 3,
+            'metode_penilaian' => 'terbaru',
+            'soal' => [
+                ['id_soal' => $soalPg->id_soal, 'bobot_nilai' => 50],
+                ['id_soal' => $soalEsai->id_soal, 'bobot_nilai' => 50],
+            ],
+        ];
+
+        // 1. Guru membuat jadwal dengan metode_penilaian = 'terbaru'
+        app('auth')->forgetGuards();
+        $createRes = $this->withToken($guruToken)->postJson('/api/guru/sesi-asesmen', $basePayload);
+        $createRes->assertCreated();
+        $createRes->assertJsonPath('metode_penilaian', 'terbaru');
+
+        $idSesi = $createRes->json('id_sesi');
+        $sesi = \App\Models\SesiAsesmen::findOrFail($idSesi);
+        $sesi->update(['token' => null]);
+
+        $detailPg = $sesi->detailSesiSoal()->where('id_soal', $soalPg->id_soal)->first();
+        $detailEsai = $sesi->detailSesiSoal()->where('id_soal', $soalEsai->id_soal)->first();
+
+        // 2. Percobaan 1: PG benar (50), Esai kosong (0) -> total 50
+        app('auth')->forgetGuards();
+        $this->withToken($siswaToken)->postJson("/api/siswa/cbt/{$idSesi}/submit", [
+            'jawaban' => [
+                ['id_detail' => $detailPg->id_detail, 'teks_jawaban' => 'Mitokondria'],
+                ['id_detail' => $detailEsai->id_detail, 'teks_jawaban' => ''],
+            ],
+        ])->assertOk()
+            ->assertJsonPath('total_skor', 50)
+            ->assertJsonPath('percobaan_dipakai', 1)
+            ->assertJsonPath('sesi.metode_penilaian', 'terbaru');
+
+        // 3. Percobaan 2: PG salah (0), Esai kosong (0) -> total 0 (lebih rendah dari P1, tapi harus dipakai!)
+        app('auth')->forgetGuards();
+        $this->withToken($siswaToken)->postJson("/api/siswa/cbt/{$idSesi}/submit", [
+            'jawaban' => [
+                ['id_detail' => $detailPg->id_detail, 'teks_jawaban' => 'Ribosom'],
+                ['id_detail' => $detailEsai->id_detail, 'teks_jawaban' => ''],
+            ],
+        ])->assertOk()
+            ->assertJsonPath('total_skor', 0)
+            ->assertJsonPath('percobaan_dipakai', 2)
+            ->assertJsonPath('percobaan_tertinggi', 2)
+            ->assertJsonPath('sesi.metode_penilaian', 'terbaru');
+
+        // Pastikan AnalisisDiagnostik, Detail Guru, History Siswa, dan Review Siswa semua pakai P2 (skor 0)
+        $analisis = \App\Models\AnalisisDiagnostik::where('id_sesi', $idSesi)
+            ->where('id_siswa', $siswaUser->siswa->id_siswa)
+            ->firstOrFail();
+        $this->assertEquals(0.0, (float) $analisis->skor_total);
+
+        app('auth')->forgetGuards();
+        $detailRes = $this->withToken($guruToken)->getJson("/api/guru/sesi-asesmen/{$idSesi}/detail")->assertOk();
+        $detailRes->assertJsonPath('sesi.metode_penilaian', 'terbaru');
+        $swDetail = collect($detailRes->json('siswa'))->firstWhere('id_siswa', $siswaUser->siswa->id_siswa);
+        $this->assertEquals(0, $swDetail['total_skor']);
+        $this->assertEquals(2, $swDetail['percobaan_dipakai']);
+
+        app('auth')->forgetGuards();
+        $histRes = $this->withToken($siswaToken)->getJson('/api/siswa/cbt/riwayat')->assertOk();
+        $histRow = collect($histRes->json('data'))->firstWhere('id_sesi', $idSesi);
+        $this->assertEquals(0, $histRow['total_skor']);
+        $this->assertEquals(2, $histRow['percobaan_dipakai']);
+        $this->assertEquals('terbaru', $histRow['metode_penilaian']);
+
+        app('auth')->forgetGuards();
+        $this->withToken($siswaToken)->getJson("/api/siswa/cbt/{$idSesi}/review")
+            ->assertOk()
+            ->assertJsonPath('total_skor', 0)
+            ->assertJsonPath('percobaan_dipakai', 2)
+            ->assertJsonPath('sesi.metode_penilaian', 'terbaru');
+
+        // 4. Koreksi manual esai pada P1 menjadi 50 (total P1 = 100):
+        //    Karena mode 'terbaru', skor resmi tetap P2 (0)!
+        app('auth')->forgetGuards();
+        $this->withToken($guruToken)->putJson(
+            "/api/guru/sesi-asesmen/{$idSesi}/jawaban/{$detailEsai->id_detail}/siswa/{$siswaUser->siswa->id_siswa}/score",
+            ['skor' => 50, 'percobaan_ke' => 1]
+        )->assertOk()
+            ->assertJsonPath('total_skor_baru', 0)
+            ->assertJsonPath('percobaan_dipakai', 2)
+            ->assertJsonPath('metode_penilaian', 'terbaru');
+
+        // Koreksi manual esai pada P2 menjadi 40 -> skor resmi berubah ke 40!
+        app('auth')->forgetGuards();
+        $this->withToken($guruToken)->putJson(
+            "/api/guru/sesi-asesmen/{$idSesi}/jawaban/{$detailEsai->id_detail}/siswa/{$siswaUser->siswa->id_siswa}/score",
+            ['skor' => 40, 'percobaan_ke' => 2]
+        )->assertOk()
+            ->assertJsonPath('total_skor_baru', 40)
+            ->assertJsonPath('percobaan_dipakai', 2);
+
+        // 5. Guru mengubah metode_penilaian di Edit Jadwal menjadi 'tertinggi':
+        //    Skor resmi & AnalisisDiagnostik otomatis tersinkron ulang ke P1 (100)!
+        app('auth')->forgetGuards();
+        $this->withToken($guruToken)->patchJson("/api/guru/sesi-asesmen/{$idSesi}", array_merge($basePayload, [
+            'metode_penilaian' => 'tertinggi',
+        ]))->assertOk()->assertJsonPath('metode_penilaian', 'tertinggi');
+
+        $analisis->refresh();
+        $this->assertEquals(100.0, (float) $analisis->skor_total);
+
+        app('auth')->forgetGuards();
+        $detailAfterSwitch = $this->withToken($guruToken)->getJson("/api/guru/sesi-asesmen/{$idSesi}/detail")->assertOk();
+        $swAfterSwitch = collect($detailAfterSwitch->json('siswa'))->firstWhere('id_siswa', $siswaUser->siswa->id_siswa);
+        $this->assertEquals(100, $swAfterSwitch['total_skor']);
+        $this->assertEquals(1, $swAfterSwitch['percobaan_dipakai']);
+
+        // 6. Jika guru mematikan boleh_ulang, metode_penilaian otomatis direset ke 'tertinggi'
+        app('auth')->forgetGuards();
+        $this->withToken($guruToken)->patchJson("/api/guru/sesi-asesmen/{$idSesi}", array_merge($basePayload, [
+            'boleh_ulang' => false,
+            'metode_penilaian' => 'terbaru',
+        ]))->assertOk()->assertJsonPath('metode_penilaian', 'tertinggi');
+    }
+
+    public function test_random_subset_jumlah_soal_tampil_assigns_deterministic_per_student_subsets_and_accurate_scoring(): void
+    {
+        \Illuminate\Support\Facades\Queue::fake();
+
+        $guruUser = $this->makeUser('guru', 'guru_subset_cbt', 'Guru Subset', ['nip' => '198801012026019501']);
+        $siswa1 = $this->makeUser('siswa', 'siswa_subset_1', 'Siswa Subset 1', ['nisn' => '9500000001']);
+        $siswa2 = $this->makeUser('siswa', 'siswa_subset_2', 'Siswa Subset 2', ['nisn' => '9500000002']);
+        $siswa3 = $this->makeUser('siswa', 'siswa_subset_3', 'Siswa Subset 3', ['nisn' => '9500000003']);
+
+        $kelas = Kelas::create([
+            'nama_kelas' => 'XI IPA Subset',
+            'tahun_ajaran' => '2026/2027',
+            'id_guru_wali' => $guruUser->guru->id_guru,
+        ]);
+        $mapel = MataPelajaran::create([
+            'nama_mapel' => 'Matematika Peminatan',
+            'tingkat' => 'XI',
+        ]);
+
+        foreach ([$siswa1, $siswa2, $siswa3] as $swUser) {
+            KelasSiswa::create([
+                'id_siswa' => $swUser->siswa->id_siswa,
+                'id_kelas' => $kelas->id_kelas,
+                'tahun_ajaran' => '2026/2027',
+                'tanggal_masuk' => now()->toDateString(),
+                'is_aktif' => true,
+            ]);
+        }
+
+        PenugasanPembelajaran::create([
+            'id_kelas' => $kelas->id_kelas,
+            'id_mapel' => $mapel->id_mapel,
+            'id_guru' => $guruUser->guru->id_guru,
+            'tahun_ajaran' => '2026/2027',
+            'is_aktif' => true,
+        ]);
+
+        $soalPayload = [];
+        for ($i = 1; $i <= 10; $i++) {
+            $s = \App\Models\BankSoal::create([
+                'created_by' => $guruUser->id_pengguna,
+                'id_mapel' => $mapel->id_mapel,
+                'isi_soal' => "Soal pool nomor {$i}",
+                'jenis_soal' => 'pilihan_ganda',
+                'opsi_jawaban' => ["Benar {$i}", "Salah A{$i}", "Salah B{$i}"],
+                'kunci_jawaban' => "Benar {$i}",
+                'topik_materi' => 'Aljabar',
+                'level_kognitif' => 'C2',
+            ]);
+            // Target 100 dibagi 5 soal tampil = 20 per soal
+            $soalPayload[] = ['id_soal' => $s->id_soal, 'bobot_nilai' => 20];
+        }
+
+        $guruToken = $this->loginToken('guru_subset_cbt');
+        $siswa1Token = $this->loginToken('siswa_subset_1');
+        $siswa2Token = $this->loginToken('siswa_subset_2');
+        $siswa3Token = $this->loginToken('siswa_subset_3');
+
+        $basePayload = [
+            'id_kelas' => $kelas->id_kelas,
+            'id_mapel' => $mapel->id_mapel,
+            'tipe_soal' => 'UH Acak Subset',
+            'jenis_asesmen' => 'ujian',
+            'waktu_mulai' => now()->subMinutes(15)->toIso8601String(),
+            'waktu_selesai' => now()->addHours(2)->toIso8601String(),
+            'durasi_menit' => 60,
+            'target_bobot_total' => 100,
+            'boleh_ulang' => true,
+            'maks_percobaan' => 2,
+            'acak_soal' => false,
+            'soal' => $soalPayload,
+        ];
+
+        // 1. Validasi 422 jika jumlah_soal_tampil > total soal terpilih
+        app('auth')->forgetGuards();
+        $this->withToken($guruToken)->postJson('/api/guru/sesi-asesmen', array_merge($basePayload, [
+            'jumlah_soal_tampil' => 15,
+        ]))->assertStatus(422)->assertJsonValidationErrors(['jumlah_soal_tampil']);
+
+        // 2. Guru membuat sesi dengan 10 soal pool & tampil 5 soal acak per siswa
+        app('auth')->forgetGuards();
+        $createRes = $this->withToken($guruToken)->postJson('/api/guru/sesi-asesmen', array_merge($basePayload, [
+            'jumlah_soal_tampil' => 5,
+        ]))->assertCreated();
+        $createRes->assertJsonPath('jumlah_soal_tampil', 5);
+
+        $idSesi = $createRes->json('id_sesi');
+        $sesi = \App\Models\SesiAsesmen::with('detailSesiSoal.bankSoal')->findOrFail($idSesi);
+        $sesi->update(['token' => null]);
+        $this->assertEquals(100.0, $sesi->effectiveTotalBobot());
+
+        // 3. Siswa 1 buka CBT 2x (simulasi refresh) -> tepat 5 soal & identik
+        app('auth')->forgetGuards();
+        $s1First = $this->withToken($siswa1Token)->getJson("/api/siswa/cbt/{$idSesi}")->assertOk();
+        $s1IdsFirst = collect($s1First->json('soal'))->pluck('id_detail')->all();
+        $this->assertCount(5, $s1IdsFirst);
+        $s1First->assertJsonPath('sesi.jumlah_soal_tampil', 5);
+
+        app('auth')->forgetGuards();
+        $s1Refresh = $this->withToken($siswa1Token)->getJson("/api/siswa/cbt/{$idSesi}")->assertOk();
+        $this->assertSame($s1IdsFirst, collect($s1Refresh->json('soal'))->pluck('id_detail')->all());
+
+        // 4. Siswa 2 & 3 masing-masing juga dapat 5 soal, dan kombinasi antar siswa berbeda
+        app('auth')->forgetGuards();
+        $s2Ids = collect($this->withToken($siswa2Token)->getJson("/api/siswa/cbt/{$idSesi}")->assertOk()->json('soal'))
+            ->pluck('id_detail')->all();
+        app('auth')->forgetGuards();
+        $s3Ids = collect($this->withToken($siswa3Token)->getJson("/api/siswa/cbt/{$idSesi}")->assertOk()->json('soal'))
+            ->pluck('id_detail')->all();
+
+        $this->assertCount(5, $s2Ids);
+        $this->assertCount(5, $s3Ids);
+        $uniqueSubsets = collect([$s1IdsFirst, $s2Ids, $s3Ids])
+            ->map(fn ($ids) => implode(',', $ids))
+            ->unique();
+        $this->assertGreaterThan(1, $uniqueSubsets->count());
+
+        // 5. Siswa 1 menjawab benar semua 5 soal yang didapat -> skor 100/100!
+        $detailsMap = $sesi->detailSesiSoal->keyBy('id_detail');
+        $jawabanS1 = collect($s1IdsFirst)->map(fn ($idDet) => [
+            'id_detail' => $idDet,
+            'teks_jawaban' => $detailsMap[$idDet]->bankSoal->kunci_jawaban,
+        ])->all();
+
+        app('auth')->forgetGuards();
+        $this->withToken($siswa1Token)->postJson("/api/siswa/cbt/{$idSesi}/submit", [
+            'jawaban' => $jawabanS1,
+        ])->assertOk()
+            ->assertJsonPath('total_skor', 100)
+            ->assertJsonPath('total_bobot', 100)
+            ->assertJsonPath('jumlah_soal', 5)
+            ->assertJsonPath('jumlah_benar', 5);
+
+        // 6. Percobaan ke-2 Siswa 1 mendapat subset/urutan baru (5 soal)
+        app('auth')->forgetGuards();
+        $s1Attempt2Ids = collect($this->withToken($siswa1Token)->getJson("/api/siswa/cbt/{$idSesi}")->assertOk()->json('soal'))
+            ->pluck('id_detail')->all();
+        $this->assertCount(5, $s1Attempt2Ids);
+        $this->assertNotSame($s1IdsFirst, $s1Attempt2Ids);
+
+        // 7. Review Siswa 1 hanya menampilkan 5 soal yang dikerjakan (tidak membocorkan 5 soal lain di pool)
+        app('auth')->forgetGuards();
+        $reviewRes = $this->withToken($siswa1Token)->getJson("/api/siswa/cbt/{$idSesi}/review")->assertOk();
+        $this->assertCount(5, $reviewRes->json('soal'));
+        $reviewRes->assertJsonPath('total_skor', 100);
+        $reviewRes->assertJsonPath('total_bobot', 100);
+
+        // 8. Detail Sesi Guru menampilkan jumlah_soal_tampil = 5, total_bobot = 100, dan urutan_soal = 5
+        app('auth')->forgetGuards();
+        $detailRes = $this->withToken($guruToken)->getJson("/api/guru/sesi-asesmen/{$idSesi}/detail")->assertOk();
+        $detailRes->assertJsonPath('sesi.jumlah_soal_tampil', 5);
+        $detailRes->assertJsonPath('total_bobot', 100);
+        $s1Row = collect($detailRes->json('siswa'))->firstWhere('id_siswa', $siswa1->siswa->id_siswa);
+        $this->assertEquals(5, $s1Row['jumlah_soal_siswa']);
+        $this->assertEquals(100, $s1Row['total_bobot_siswa']);
+        $this->assertEquals(100, $s1Row['total_skor']);
+        $this->assertCount(5, $s1Row['urutan_soal']);
+    }
+
     protected function loginToken(string $username): string
     {
         return $this->postJson('/api/auth/login', [

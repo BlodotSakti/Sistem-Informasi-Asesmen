@@ -214,4 +214,52 @@ describe('SiswaCbtHistoryPage', () => {
         expect(screen.getByTestId('stat-Rata-Rata')).toHaveTextContent('Rata-Rata: 30');
         expect(screen.getByTestId('stat-Tertinggi')).toHaveTextContent('Tertinggi: 30');
     });
+
+    it('displays adaptive Sebagian Benar card in Review modal when partial-score items exist', async () => {
+        const { apiFetch } = await import('../../lib/api');
+        apiFetch.mockImplementation((url) => {
+            if (url.includes('/review')) {
+                return Promise.resolve({
+                    sesi: {
+                        id_sesi: 1,
+                        mata_pelajaran: 'Informatika',
+                        kelas: 'XI IPA 1',
+                        jenis_asesmen: 'ujian',
+                        tipe_soal: 'Tipe Soal Baru',
+                        waktu_mulai: '2026-06-01T08:00:00Z',
+                        durasi_menit: 60,
+                        tampilkan_kunci: true,
+                    },
+                    total_skor: 85.42,
+                    total_bobot: 100,
+                    jumlah_benar: 2,
+                    jumlah_soal: 4,
+                    soal: [
+                        { id_detail: 1, isi_soal: 'S1', jenis_soal: 'pilihan_ganda', opsi_jawaban: ['A', 'B'], kunci_jawaban: 'A', jawaban_siswa: 'A', bobot_nilai: 25, skor_diperoleh: 25, is_correct: true },
+                        { id_detail: 2, isi_soal: 'S2', jenis_soal: 'esai', kunci_jawaban: 'K', jawaban_siswa: 'J', bobot_nilai: 25, skor_diperoleh: 18.75, is_correct: true },
+                        { id_detail: 3, isi_soal: 'S3', jenis_soal: 'benar_salah', opsi_jawaban: ['Benar', 'Salah'], kunci_jawaban: 'Benar', jawaban_siswa: 'Benar', bobot_nilai: 25, skor_diperoleh: 25, is_correct: true },
+                        { id_detail: 4, isi_soal: 'S4', jenis_soal: 'esai', kunci_jawaban: 'K', jawaban_siswa: 'J', bobot_nilai: 25, skor_diperoleh: 16.67, is_correct: false },
+                    ],
+                });
+            }
+            return Promise.resolve(mockHistoryData);
+        });
+
+        render(<SiswaCbtHistoryPage session={mockSession} onLogout={() => {}} />);
+
+        await waitFor(() => {
+            expect(screen.getAllByText('Review').length).toBeGreaterThan(0);
+        });
+
+        fireEvent.click(screen.getAllByText('Review')[0]);
+
+        await waitFor(() => {
+            expect(screen.getByText(/Review: Informatika/i)).toBeInTheDocument();
+        });
+
+        expect(screen.getByTestId('review-summary-benar')).toHaveTextContent('2');
+        expect(screen.getByTestId('review-summary-sebagian')).toHaveTextContent('2');
+        expect(screen.getByTestId('review-summary-sebagian')).toHaveTextContent('Sebagian Benar');
+        expect(screen.getByTestId('review-summary-salah')).toHaveTextContent('0');
+    });
 });

@@ -102,6 +102,8 @@ Route::middleware('auth:sanctum')->group(function (): void {
 			Route::post('/sesi-asesmen/{id_sesi}/unlock/{id_siswa}', [GuruController::class, 'unlockSiswaCbt'])->name('sesi-asesmen.unlock');
 			Route::put('/sesi-asesmen/{id_sesi}/jawaban/{id_detail}/siswa/{id_siswa}/score', [GuruController::class, 'updateSkorJawaban'])->name('sesi-asesmen.update-skor');
 			Route::post('/sesi-asesmen/{id_sesi}/validasi-nilai/{id_siswa}', [GuruController::class, 'validasiNilai'])->name('sesi-asesmen.validasi-nilai');
+			Route::post('/sesi-asesmen/{id_sesi}/susulan', [GuruController::class, 'upsertAksesSusulan'])->name('sesi-asesmen.susulan.upsert');
+			Route::delete('/sesi-asesmen/{id_sesi}/susulan/{id_siswa}', [GuruController::class, 'revokeAksesSusulan'])->name('sesi-asesmen.susulan.revoke');
 			Route::get('/berita-acara', [GuruController::class, 'beritaAcaraIndex'])->name('berita-acara.index');
 			Route::post('/berita-acara', [GuruController::class, 'beritaAcaraStore'])->name('berita-acara.store');
 			Route::patch('/berita-acara/{id_berita_acara}', [GuruController::class, 'beritaAcaraUpdate'])->name('berita-acara.update');
