@@ -6,13 +6,17 @@ import * as XLSX from 'xlsx';
 import BankSoalForm from '../components/ui/BankSoalForm';
 import FilterSelect from '../components/ui/FilterSelect';
 import { ConfirmModal, PopupModal } from '../components/ui/ConfirmModal';
-import { downloadBankSoalTemplateExcel, parseBankSoalExcelRows, extractImagesByRowFromXlsxBinary } from '../lib/bankSoalExcel';
+import { downloadBankSoalTemplateExcel, parseBankSoalExcelRows, extractCellImagesFromXlsxBinary } from '../lib/bankSoalExcel';
 import {
     JENIS_SOAL_OPTIONS,
     formatJenisSoalLabel,
     getJenisSoalBadgeClass,
-    parseMenjodohkanOpsi,
-    parseMenjodohkanMap,
+    countGambarOpsi,
+    hydratePgGambarOpsiState,
+    hydrateMenjodohkanFormState,
+    preparePgSubmission,
+    prepareMenjodohkanSubmission,
+    appendOptionImagesToFormData,
 } from '../lib/soalHelpers';
 
 export default function AdminBankSoalPage({ session, onLogout }) {
@@ -58,9 +62,14 @@ export default function AdminBankSoalPage({ session, onLogout }) {
         isi_soal: '',
         jenis_soal: 'pilihan_ganda',
         opsi_jawaban: ['', '', '', ''],
+        gambar_opsi: [null, null, null, null],
         kunci_jawaban: '',
         kunci_jawaban_kompleks: [],
-        pasangan_menjodohkan: [{ kiri: '', kanan: '' }, { kiri: '', kanan: '' }, { kiri: '', kanan: '' }],
+        pasangan_menjodohkan: [
+            { kiri: '', kanan: '', kiri_gambar: null, kanan_gambar: null },
+            { kiri: '', kanan: '', kiri_gambar: null, kanan_gambar: null },
+            { kiri: '', kanan: '', kiri_gambar: null, kanan_gambar: null },
+        ],
         pengecoh_menjodohkan: [],
         topik_materi: '',
         paket_soal: '',
@@ -136,24 +145,29 @@ export default function AdminBankSoalPage({ session, onLogout }) {
             }
         }
 
-        let parsedPairs = [{ kiri: '', kanan: '' }, { kiri: '', kanan: '' }, { kiri: '', kanan: '' }];
+        let parsedPairs = [
+            { kiri: '', kanan: '', kiri_gambar: null, kanan_gambar: null },
+            { kiri: '', kanan: '', kiri_gambar: null, kanan_gambar: null },
+            { kiri: '', kanan: '', kiri_gambar: null, kanan_gambar: null },
+        ];
         let parsedDistractors = [];
         if (soal.jenis_soal === 'menjodohkan') {
-            const { kiri, kanan } = parseMenjodohkanOpsi(soal.opsi_jawaban);
-            const kunciMap = parseMenjodohkanMap(soal.kunci_jawaban);
-            const keys = kiri.length > 0 ? kiri : Object.keys(kunciMap);
-            if (keys.length > 0) {
-                parsedPairs = keys.map((k) => ({ kiri: k, kanan: kunciMap[k] || '' }));
-            }
-            const usedRight = new Set(parsedPairs.map((p) => p.kanan).filter(Boolean));
-            parsedDistractors = kanan.filter((r) => !usedRight.has(r));
+            const hydrated = hydrateMenjodohkanFormState(soal.opsi_jawaban, soal.kunci_jawaban, soal.gambar_opsi);
+            parsedPairs = hydrated.pairs;
+            parsedDistractors = hydrated.distractors;
         }
+
+        const opsiArr = Array.isArray(soal.opsi_jawaban) ? soal.opsi_jawaban : ['', '', '', ''];
+        const hydratedPgImages = (soal.jenis_soal === 'pilihan_ganda' || soal.jenis_soal === 'pilihan_ganda_kompleks')
+            ? hydratePgGambarOpsiState(opsiArr, soal.gambar_opsi)
+            : [null, null, null, null];
 
         setBankForm({
             id_mapel: soal.id_mapel,
             isi_soal: soal.isi_soal,
             jenis_soal: soal.jenis_soal,
-            opsi_jawaban: Array.isArray(soal.opsi_jawaban) ? soal.opsi_jawaban : ['', '', '', ''],
+            opsi_jawaban: opsiArr,
+            gambar_opsi: hydratedPgImages,
             kunci_jawaban: (soal.jenis_soal === 'pilihan_ganda_kompleks' || soal.jenis_soal === 'menjodohkan') ? '' : (soal.kunci_jawaban || ''),
             kunci_jawaban_kompleks: parsedKompleks,
             pasangan_menjodohkan: parsedPairs,
@@ -187,9 +201,14 @@ export default function AdminBankSoalPage({ session, onLogout }) {
             isi_soal: '',
             jenis_soal: 'pilihan_ganda',
             opsi_jawaban: ['', '', '', ''],
+            gambar_opsi: [null, null, null, null],
             kunci_jawaban: '',
             kunci_jawaban_kompleks: [],
-            pasangan_menjodohkan: [{ kiri: '', kanan: '' }, { kiri: '', kanan: '' }, { kiri: '', kanan: '' }],
+            pasangan_menjodohkan: [
+                { kiri: '', kanan: '', kiri_gambar: null, kanan_gambar: null },
+                { kiri: '', kanan: '', kiri_gambar: null, kanan_gambar: null },
+                { kiri: '', kanan: '', kiri_gambar: null, kanan_gambar: null },
+            ],
             pengecoh_menjodohkan: [],
             topik_materi: '',
             paket_soal: '',
@@ -222,10 +241,6 @@ export default function AdminBankSoalPage({ session, onLogout }) {
                 return;
             }
 
-            const opsiJawaban = bankForm.opsi_jawaban
-                .map(item => String(item).trim())
-                .filter(Boolean);
-
             const formData = new FormData();
             formData.append('id_mapel', Number(bankForm.id_mapel));
             formData.append('isi_soal', bankForm.isi_soal);
@@ -235,13 +250,15 @@ export default function AdminBankSoalPage({ session, onLogout }) {
             formData.append('level_kognitif', bankForm.level_kognitif);
 
             if (bankForm.jenis_soal === 'pilihan_ganda' || bankForm.jenis_soal === 'pilihan_ganda_kompleks') {
-                if (opsiJawaban.length < 2) {
+                const { cleanOptions, imageMeta } = preparePgSubmission(bankForm.opsi_jawaban, bankForm.gambar_opsi);
+                if (cleanOptions.length < 2) {
                     showPopup('Validasi Gagal', 'Minimal 2 opsi jawaban diperlukan.', 'error');
                     return;
                 }
-                opsiJawaban.forEach((opsi, index) => {
+                cleanOptions.forEach((opsi, index) => {
                     formData.append(`opsi_jawaban[${index}]`, opsi);
                 });
+                appendOptionImagesToFormData(formData, bankForm.jenis_soal, { imageMeta });
             }
 
             if (bankForm.jenis_soal === 'pilihan_ganda_kompleks') {
@@ -257,36 +274,17 @@ export default function AdminBankSoalPage({ session, onLogout }) {
                 formData.append('opsi_jawaban[1]', 'Salah');
                 formData.append('kunci_jawaban', bankForm.kunci_jawaban);
             } else if (bankForm.jenis_soal === 'menjodohkan') {
-                const rawPairs = (bankForm.pasangan_menjodohkan || []).map((p) => ({
-                    kiri: String(p?.kiri || '').trim(),
-                    kanan: String(p?.kanan || '').trim(),
-                }));
-                const hasHalfFilled = rawPairs.some((p) => (p.kiri && !p.kanan) || (!p.kiri && p.kanan));
-                if (hasHalfFilled) {
-                    showPopup('Validasi Gagal', 'Lengkapi kedua sisi (kiri & kanan) pada setiap pasangan yang diisi.', 'error');
+                const prepared = prepareMenjodohkanSubmission(bankForm.pasangan_menjodohkan, bankForm.pengecoh_menjodohkan);
+                if (prepared.error) {
+                    showPopup('Validasi Gagal', prepared.error, 'error');
                     return;
                 }
-                const validPairs = rawPairs.filter((p) => p.kiri && p.kanan);
-                if (validPairs.length < 2) {
-                    showPopup('Validasi Gagal', 'Minimal 2 pasangan pernyataan kiri & kanan diperlukan untuk soal mencocokkan.', 'error');
-                    return;
-                }
-                const kiriList = validPairs.map((p) => p.kiri);
-                if (new Set(kiriList).size !== kiriList.length) {
-                    showPopup('Validasi Gagal', 'Pernyataan sisi kiri pada soal mencocokkan tidak boleh duplikat.', 'error');
-                    return;
-                }
-                const kananSet = new Set(validPairs.map((p) => p.kanan));
-                (bankForm.pengecoh_menjodohkan || [])
-                    .map((d) => String(d || '').trim())
-                    .filter(Boolean)
-                    .forEach((d) => kananSet.add(d));
-                const kunciMap = {};
-                validPairs.forEach((p) => {
-                    kunciMap[p.kiri] = p.kanan;
+                formData.append('opsi_jawaban', JSON.stringify({ kiri: prepared.kiriList, kanan: prepared.kananList }));
+                formData.append('kunci_jawaban', JSON.stringify(prepared.kunciMap));
+                appendOptionImagesToFormData(formData, 'menjodohkan', {
+                    kiriImageMeta: prepared.kiriImageMeta,
+                    kananImageMeta: prepared.kananImageMeta,
                 });
-                formData.append('opsi_jawaban', JSON.stringify({ kiri: kiriList, kanan: Array.from(kananSet) }));
-                formData.append('kunci_jawaban', JSON.stringify(kunciMap));
             } else {
                 formData.append('kunci_jawaban', bankForm.kunci_jawaban);
             }
@@ -390,10 +388,10 @@ export default function AdminBankSoalPage({ session, onLogout }) {
                     return;
                 }
 
-                const rowImages = extractImagesByRowFromXlsxBinary(bstr);
+                const cellImages = extractCellImagesFromXlsxBinary(bstr, ws);
                 const { mapelGroup, skippedRows } = parseBankSoalExcelRows(data, masterMapel, {
                     isGuru: false,
-                    rowImages,
+                    cellImages,
                     defaultPaket: importPaketName,
                 });
 
@@ -580,7 +578,7 @@ export default function AdminBankSoalPage({ session, onLogout }) {
                             <div>
                                 <h4 className="text-xl font-bold text-slate-900">Import Soal Massal (Excel)</h4>
                                 <p className="text-sm text-slate-600 mt-2 leading-relaxed max-w-2xl">
-                                    Hemat waktu Anda! Tambahkan puluhan hingga ratusan soal sekaligus menggunakan file Excel (<code>.xlsx</code>). Anda juga dapat menyisipkan <strong>Gambar Pendukung</strong> langsung di dalam baris soal pada file Excel.
+                                    Hemat waktu Anda! Tambahkan puluhan hingga ratusan soal sekaligus menggunakan file Excel (<code>.xlsx</code>). Anda dapat menyisipkan <strong>Gambar Pendukung Soal</strong> maupun <strong>Gambar Opsi Jawaban</strong> langsung di dalam baris soal pada file Excel.
                                 </p>
                             </div>
                             
@@ -610,10 +608,18 @@ export default function AdminBankSoalPage({ session, onLogout }) {
                                     <li><strong>Format File:</strong> Gunakan file berformat <code>.xlsx</code> (disarankan menggunakan template resmi dari tombol <strong>Unduh Template</strong>).</li>
                                     <li><strong>Kolom Wajib:</strong> <code>Mata Pelajaran</code> (harus sesuai dengan nama mata pelajaran di sistem, misal: <em>Bahasa Indonesia (X)</em>), <code>Isi Soal</code>, <code>Jenis Soal</code> (<em>Pilihan Ganda</em>, <em>Pilihan Ganda Kompleks</em>, <em>Benar Salah</em>, <em>Mencocokkan</em>, atau <em>Esai</em>), <code>Kunci Jawaban</code> (boleh kosong khusus <em>Mencocokkan</em>), dan <code>Level Kognitif Bloom</code> (<em>C1–C6</em>).</li>
                                     <li><strong>Paket Soal (Opsional):</strong> Anda dapat mengisi kolom <code>Paket Soal (Opsional)</code> di Excel (misal: <em>Paket A</em>, <em>Paket B</em>) atau menetapkan nama paket secara langsung pada kolom input di samping sebelum mengklik <strong>Pilih &amp; Import Excel</strong>.</li>
-                                    <li><strong>Pilihan Ganda &amp; PG Kompleks:</strong> Isi minimal 2 opsi (<code>Opsi A</code> s/d <code>Opsi E</code>) dan pastikan teks <code>Kunci Jawaban</code> sama persis dengan opsi (pisahkan dengan koma <code>,</code> jika lebih dari satu jawaban benar pada PG Kompleks).</li>
+                                    <li><strong>Pilihan Ganda &amp; PG Kompleks:</strong> Isi minimal 2 opsi (<code>Opsi A</code> s/d <code>Opsi E</code>) dan pastikan teks <code>Kunci Jawaban</code> sama persis dengan opsi (pisahkan dengan koma <code>,</code> jika lebih dari satu jawaban benar pada PG Kompleks). Jika opsi hanya berupa gambar tanpa teks, <code>Kunci Jawaban</code> dapat diisi dengan label otomatis (misal <code>Opsi B</code> atau cukup huruf <code>B</code>, dan <code>A, C</code> untuk PG Kompleks).</li>
                                     <li><strong>Soal Benar Salah (Tunggal):</strong> Isi kolom <code>Jenis Soal</code> dengan <em>Benar Salah</em>, kosongkan <code>Opsi A–E</code>, dan isi kolom <code>Kunci Jawaban</code> dengan <code>Benar</code> atau <code>Salah</code>.</li>
                                     <li><strong>Soal Mencocokkan:</strong> Isi kolom <code>Jenis Soal</code> dengan <em>Mencocokkan</em> (atau <em>Menjodohkan</em>), lalu tulis minimal 2 pasangan pada <code>Opsi A</code> s/d <code>Opsi E</code> dengan format <code>Kiri =&gt; Kanan</code> (contoh: <code>CPU =&gt; Pusat pemrosesan data</code>). Kolom <code>Kunci Jawaban</code> boleh dikosongkan karena otomatis terbentuk dari pasangan tersebut. Untuk pengecoh kanan tanpa pasangan kiri, tulis <code>=&gt; Teks Pengecoh</code>.</li>
-                                    <li><strong>Cara Menyisipkan Gambar Pendukung (Opsional):</strong> Pada kolom <code>Gambar Pendukung (Opsional)</code> di baris soal yang diinginkan, klik menu <strong>Insert &rarr; Pictures</strong> di Excel (bisa menggunakan <em>Place in Cell</em> maupun <em>Place over Cells</em> pada baris tersebut). Format gambar yang didukung: <strong>JPG, JPEG, PNG</strong> (maksimal <strong>2 MB</strong> per gambar).</li>
+                                    <li><strong>Gambar Pendukung Soal (Opsional):</strong> Pada kolom <code>Gambar Pendukung (Opsional)</code> di baris soal yang diinginkan, klik menu <strong>Insert &rarr; Pictures</strong> di Excel (mendukung <em>Place in Cell</em> maupun <em>Place over Cells</em>).</li>
+                                    <li><strong>Gambar Opsi Jawaban (Opsional — PG, PG Kompleks, &amp; Mencocokkan):</strong> Sisipkan gambar via <strong>Insert &rarr; Pictures</strong> tepat pada kolom:
+                                        <ul className="list-disc pl-5 mt-1 space-y-0.5 text-slate-600">
+                                            <li><strong>PG &amp; PG Kompleks:</strong> kolom <code>Gambar Opsi A (Opsional)</code> s/d <code>Gambar Opsi E (Opsional)</code> (atau langsung di sel kolom <code>Opsi A</code>–<code>E</code>).</li>
+                                            <li><strong>Mencocokkan:</strong> kolom <code>Gambar Opsi A</code>–<code>E</code> untuk gambar <strong>sisi kiri</strong>, dan kolom <code>Gambar Pasangan A (Mencocokkan)</code>–<code>E</code> untuk gambar <strong>sisi kanan / pengecoh</strong>.</li>
+                                        </ul>
+                                        Format yang didukung: <strong>JPG, JPEG, PNG, WEBP</strong> (maksimal <strong>2 MB</strong> per gambar). Template Excel lama tanpa kolom gambar opsi tetap dapat diimpor seperti biasa.
+                                    </li>
+                                    <li><strong>Menambah Lebih dari 5 Opsi / Pasangan (Opsional):</strong> Template bawaan menyediakan <code>Opsi A</code> s/d <code>Opsi E</code>. Jika membutuhkan lebih dari 5 opsi atau pasangan (misalnya sampai <code>G</code> atau hingga <code>Z</code>), cukup tambahkan kolom baru di Excel mengikuti pola nama yang sama: <code>Opsi F</code>, <code>Opsi G</code>, <code>Gambar Opsi F</code>, <code>Gambar Opsi G</code>, dan/atau <code>Gambar Pasangan F</code>, <code>Gambar Pasangan G</code> — sistem akan otomatis membacanya.</li>
                                 </ul>
                             </div>
                         </div>
@@ -779,11 +785,16 @@ export default function AdminBankSoalPage({ session, onLogout }) {
                                                         <td className="px-5 py-4 text-slate-600 whitespace-nowrap">{soal.level_kognitif}</td>
                                                         <td className="px-5 py-4 text-slate-600 max-w-xs" title={soal.isi_soal}>
                                                             <p className="truncate">{soal.isi_soal}</p>
-                                                            {(soal.gambar_soal || soal.audio_soal) && (
+                                                            {(soal.gambar_soal || soal.audio_soal || countGambarOpsi(soal.gambar_opsi) > 0) && (
                                                                 <div className="mt-1 flex flex-wrap items-center gap-1.5">
                                                                     {soal.gambar_soal && (
                                                                         <span className="inline-flex items-center gap-1 rounded-md bg-slate-100 px-1.5 py-0.5 text-[10px] font-medium text-slate-600">
                                                                             🖼️ Gambar
+                                                                        </span>
+                                                                    )}
+                                                                    {countGambarOpsi(soal.gambar_opsi) > 0 && (
+                                                                        <span className="inline-flex items-center gap-1 rounded-md bg-sky-50 border border-sky-200/70 px-1.5 py-0.5 text-[10px] font-semibold text-sky-700">
+                                                                            🖼️ {countGambarOpsi(soal.gambar_opsi)} Gambar Opsi
                                                                         </span>
                                                                     )}
                                                                     {soal.audio_soal && (

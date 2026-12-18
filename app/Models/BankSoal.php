@@ -54,6 +54,7 @@ class BankSoal extends Model
         'isi_soal',
         'jenis_soal',
         'opsi_jawaban',
+        'gambar_opsi',
         'kunci_jawaban',
         'topik_materi',
         'paket_soal',
@@ -72,6 +73,7 @@ class BankSoal extends Model
 
     protected $casts = [
         'opsi_jawaban' => 'array',
+        'gambar_opsi' => 'array',
         'keywords' => 'array',
         'math_steps' => 'array',
         'math_weight' => 'float',
@@ -299,6 +301,240 @@ class BankSoal extends Model
         $mime = $file->getMimeType() ?: $file->getClientMimeType() ?: 'application/octet-stream';
         $contents = file_get_contents($file->getRealPath());
         return 'data:' . $mime . ';base64,' . base64_encode($contents);
+    }
+
+    /**
+     * Aturan validasi berkas gambar opsi jawaban (PG, PG Kompleks, dan Mencocokkan).
+     */
+    public static function optionImageValidationRules(): array
+    {
+        return [
+            'gambar_opsi_files' => ['nullable', 'array'],
+            'gambar_opsi_files.*' => ['nullable', 'image', 'mimes:jpeg,png,jpg,webp', 'max:2048'],
+            'gambar_opsi_keep' => ['nullable', 'array'],
+            'gambar_opsi_keep.*' => ['nullable', 'string'],
+            'gambar_opsi_kiri_files' => ['nullable', 'array'],
+            'gambar_opsi_kiri_files.*' => ['nullable', 'image', 'mimes:jpeg,png,jpg,webp', 'max:2048'],
+            'gambar_opsi_kiri_keep' => ['nullable', 'array'],
+            'gambar_opsi_kiri_keep.*' => ['nullable', 'string'],
+            'gambar_opsi_kanan_files' => ['nullable', 'array'],
+            'gambar_opsi_kanan_files.*' => ['nullable', 'image', 'mimes:jpeg,png,jpg,webp', 'max:2048'],
+            'gambar_opsi_kanan_keep' => ['nullable', 'array'],
+            'gambar_opsi_kanan_keep.*' => ['nullable', 'string'],
+            'gambar_opsi_synced' => ['nullable'],
+        ];
+    }
+
+    public static function optionImageValidationMessages(): array
+    {
+        return [
+            'gambar_opsi_files.*.max' => 'Ukuran berkas gambar opsi jawaban tidak boleh melebihi 2 MB.',
+            'gambar_opsi_files.*.mimes' => 'Format gambar opsi jawaban harus berupa JPG, JPEG, PNG, atau WEBP.',
+            'gambar_opsi_files.*.image' => 'Berkas gambar opsi jawaban harus berupa gambar yang valid.',
+            'gambar_opsi_kiri_files.*.max' => 'Ukuran gambar pernyataan kiri tidak boleh melebihi 2 MB.',
+            'gambar_opsi_kiri_files.*.mimes' => 'Format gambar pernyataan kiri harus berupa JPG, JPEG, PNG, atau WEBP.',
+            'gambar_opsi_kiri_files.*.image' => 'Berkas gambar pernyataan kiri harus berupa gambar yang valid.',
+            'gambar_opsi_kanan_files.*.max' => 'Ukuran gambar pilihan kanan tidak boleh melebihi 2 MB.',
+            'gambar_opsi_kanan_files.*.mimes' => 'Format gambar pilihan kanan harus berupa JPG, JPEG, PNG, atau WEBP.',
+            'gambar_opsi_kanan_files.*.image' => 'Berkas gambar pilihan kanan harus berupa gambar yang valid.',
+        ];
+    }
+
+    /**
+     * Memproses upload & mempertahankan gambar opsi jawaban pada store/update BankSoal.
+     * Struktur tersimpan:
+     * - PG / PG Kompleks: [ "Teks Opsi" => "data:image/...;base64,..." ]
+     * - Mencocokkan: [ "kiri" => [ "Teks Kiri" => "data:..." ], "kanan" => [ "Teks Kanan" => "data:..." ] ]
+     * - Esai / Benar-Salah: null
+     */
+    public static function resolveGambarOpsiFromRequest(
+        \Illuminate\Http\Request $request,
+        string $jenisSoal,
+        array $cleanOptions,
+        ?array $existingGambarOpsi = null
+    ): ?array {
+        if (!in_array($jenisSoal, ['pilihan_ganda', 'pilihan_ganda_kompleks', 'menjodohkan'], true)) {
+            return null;
+        }
+
+        $hasSyncPayload = $request->boolean('gambar_opsi_synced')
+            || $request->has('gambar_opsi_files')
+            || $request->has('gambar_opsi_keep')
+            || $request->has('gambar_opsi_kiri_files')
+            || $request->has('gambar_opsi_kiri_keep')
+            || $request->has('gambar_opsi_kanan_files')
+            || $request->has('gambar_opsi_kanan_keep');
+
+        // Backwards-compatible: jika request update lama tidak mengirim field gambar_opsi sama sekali,
+        // pertahankan gambar_opsi lama yang masih cocok dengan opsi saat ini.
+        if (!$hasSyncPayload && $existingGambarOpsi !== null) {
+            return $existingGambarOpsi;
+        }
+
+        if ($jenisSoal === 'menjodohkan') {
+            $kiriList = array_values((array) ($cleanOptions['kiri'] ?? []));
+            $kananList = array_values((array) ($cleanOptions['kanan'] ?? []));
+            $existingKiri = is_array($existingGambarOpsi['kiri'] ?? null) ? $existingGambarOpsi['kiri'] : [];
+            $existingKanan = is_array($existingGambarOpsi['kanan'] ?? null) ? $existingGambarOpsi['kanan'] : [];
+
+            $kiriKeep = (array) $request->input('gambar_opsi_kiri_keep', []);
+            $kananKeep = (array) $request->input('gambar_opsi_kanan_keep', []);
+
+            $kiriMap = [];
+            foreach ($kiriList as $idx => $label) {
+                $file = $request->file("gambar_opsi_kiri_files.{$idx}");
+                if ($file instanceof \Illuminate\Http\UploadedFile && $file->isValid()) {
+                    $kiriMap[$label] = self::fileToDataUri($file);
+                } else {
+                    $keepKey = trim((string) ($kiriKeep[$idx] ?? ''));
+                    if ($keepKey !== '' && !empty($existingKiri[$keepKey])) {
+                        $kiriMap[$label] = $existingKiri[$keepKey];
+                    }
+                }
+            }
+
+            $kananMap = [];
+            foreach ($kananList as $idx => $label) {
+                $file = $request->file("gambar_opsi_kanan_files.{$idx}");
+                if ($file instanceof \Illuminate\Http\UploadedFile && $file->isValid()) {
+                    $kananMap[$label] = self::fileToDataUri($file);
+                } else {
+                    $keepKey = trim((string) ($kananKeep[$idx] ?? ''));
+                    if ($keepKey !== '' && !empty($existingKanan[$keepKey])) {
+                        $kananMap[$label] = $existingKanan[$keepKey];
+                    }
+                }
+            }
+
+            if (empty($kiriMap) && empty($kananMap)) {
+                return null;
+            }
+
+            return [
+                'kiri' => $kiriMap,
+                'kanan' => $kananMap,
+            ];
+        }
+
+        // Pilihan Ganda & Pilihan Ganda Kompleks
+        $existingFlat = is_array($existingGambarOpsi) && !array_key_exists('kiri', $existingGambarOpsi)
+            ? $existingGambarOpsi
+            : [];
+        $keepKeys = (array) $request->input('gambar_opsi_keep', []);
+        $result = [];
+
+        foreach (array_values($cleanOptions) as $idx => $label) {
+            $file = $request->file("gambar_opsi_files.{$idx}");
+            if ($file instanceof \Illuminate\Http\UploadedFile && $file->isValid()) {
+                $result[$label] = self::fileToDataUri($file);
+            } else {
+                $keepKey = trim((string) ($keepKeys[$idx] ?? ''));
+                if ($keepKey !== '' && !empty($existingFlat[$keepKey])) {
+                    $result[$label] = $existingFlat[$keepKey];
+                }
+            }
+        }
+
+        return empty($result) ? null : $result;
+    }
+
+    /**
+     * Memvalidasi & membersihkan payload `gambar_opsi` (base64 Data URI) pada import Excel bulkStore.
+     * Mengembalikan ['gambar_opsi' => ?array, 'errors' => string[]].
+     */
+    public static function validateAndCleanBulkGambarOpsi(
+        mixed $rawGambarOpsi,
+        string $jenisSoal,
+        array $cleanOptions,
+        int $rowNumber
+    ): array {
+        if (!in_array($jenisSoal, ['pilihan_ganda', 'pilihan_ganda_kompleks', 'menjodohkan'], true)) {
+            return ['gambar_opsi' => null, 'errors' => []];
+        }
+
+        if (is_string($rawGambarOpsi)) {
+            $decoded = json_decode($rawGambarOpsi, true);
+            $rawGambarOpsi = is_array($decoded) ? $decoded : null;
+        }
+
+        if (!is_array($rawGambarOpsi) || empty($rawGambarOpsi)) {
+            return ['gambar_opsi' => null, 'errors' => []];
+        }
+
+        $errors = [];
+
+        $validateDataUri = function (mixed $val, string $labelContext) use (&$errors, $rowNumber): ?string {
+            if (!is_string($val) || trim($val) === '') {
+                return null;
+            }
+            $trimmed = trim($val);
+            if (!preg_match('/^data:image\/(png|jpe?g|webp);base64,(.+)$/i', $trimmed, $matches)) {
+                $errors[] = "Baris {$rowNumber}: Format gambar {$labelContext} harus JPG, JPEG, PNG, atau WEBP.";
+                return null;
+            }
+            $binary = base64_decode($matches[2], true);
+            if ($binary === false) {
+                $errors[] = "Baris {$rowNumber}: Data gambar {$labelContext} tidak valid.";
+                return null;
+            }
+            if (strlen($binary) > 2 * 1024 * 1024) {
+                $errors[] = "Baris {$rowNumber}: Ukuran gambar {$labelContext} melebihi 2 MB.";
+                return null;
+            }
+            return $trimmed;
+        };
+
+        if ($jenisSoal === 'menjodohkan') {
+            $allowedKiri = array_values((array) ($cleanOptions['kiri'] ?? []));
+            $allowedKanan = array_values((array) ($cleanOptions['kanan'] ?? []));
+
+            $kiriClean = [];
+            foreach ((array) ($rawGambarOpsi['kiri'] ?? []) as $k => $v) {
+                $kTrim = trim((string) $k);
+                if ($kTrim !== '' && in_array($kTrim, $allowedKiri, true)) {
+                    $validUri = $validateDataUri($v, "pernyataan kiri '{$kTrim}'");
+                    if ($validUri !== null) {
+                        $kiriClean[$kTrim] = $validUri;
+                    }
+                }
+            }
+
+            $kananClean = [];
+            foreach ((array) ($rawGambarOpsi['kanan'] ?? []) as $k => $v) {
+                $kTrim = trim((string) $k);
+                if ($kTrim !== '' && in_array($kTrim, $allowedKanan, true)) {
+                    $validUri = $validateDataUri($v, "pilihan kanan '{$kTrim}'");
+                    if ($validUri !== null) {
+                        $kananClean[$kTrim] = $validUri;
+                    }
+                }
+            }
+
+            $result = (empty($kiriClean) && empty($kananClean))
+                ? null
+                : ['kiri' => $kiriClean, 'kanan' => $kananClean];
+
+            return ['gambar_opsi' => $result, 'errors' => $errors];
+        }
+
+        // Pilihan Ganda & PG Kompleks
+        $allowedOpsi = array_values(array_map(fn ($v) => trim((string) $v), $cleanOptions));
+        $flatClean = [];
+
+        foreach ($rawGambarOpsi as $k => $v) {
+            $kTrim = trim((string) $k);
+            if ($kTrim !== '' && in_array($kTrim, $allowedOpsi, true)) {
+                $validUri = $validateDataUri($v, "opsi '{$kTrim}'");
+                if ($validUri !== null) {
+                    $flatClean[$kTrim] = $validUri;
+                }
+            }
+        }
+
+        return [
+            'gambar_opsi' => empty($flatClean) ? null : $flatClean,
+            'errors' => $errors,
+        ];
     }
 
     public function getGambarSoalUrlAttribute(): ?string

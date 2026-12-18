@@ -26,6 +26,7 @@ export default function FormSelect({
     tone = 'primary',
     wrapSelected = false,
     onOpenChange,
+    onImagePreview,
     className = '',
     id,
 }) {
@@ -282,6 +283,13 @@ export default function FormSelect({
                     {selectedOption?.icon && !selectedOption?.badge && (
                         <span className="shrink-0 text-base leading-none">{selectedOption.icon}</span>
                     )}
+                    {selectedOption?.imageUrl && (
+                        <img
+                            src={selectedOption.imageUrl}
+                            alt=""
+                            className="h-8 w-10 sm:h-9 sm:w-11 shrink-0 rounded-lg border border-slate-200 bg-slate-50 object-contain p-0.5"
+                        />
+                    )}
                     {hasCustomFallbackValue && (
                         <span className="shrink-0 text-base leading-none">✨</span>
                     )}
@@ -447,6 +455,21 @@ export default function FormSelect({
                                             )}
                                             {opt.icon && !opt.badge && (
                                                 <span className="mt-0.5 shrink-0 text-base leading-none">{opt.icon}</span>
+                                            )}
+                                            {opt.imageUrl && (
+                                                <img
+                                                    src={opt.imageUrl}
+                                                    alt={opt.label || ''}
+                                                    title={onImagePreview ? 'Klik gambar untuk memperbesar' : undefined}
+                                                    onClick={onImagePreview ? (e) => {
+                                                        e.preventDefault();
+                                                        e.stopPropagation();
+                                                        onImagePreview(opt.imageUrl, opt.label || '');
+                                                    } : undefined}
+                                                    className={`h-12 w-14 sm:h-14 sm:w-16 shrink-0 rounded-lg border border-slate-200 bg-white object-contain p-0.5 shadow-2xs ${
+                                                        onImagePreview ? 'cursor-zoom-in hover:opacity-90 transition' : ''
+                                                    }`}
+                                                />
                                             )}
                                             <div className="min-w-0 flex-1">
                                                 <span

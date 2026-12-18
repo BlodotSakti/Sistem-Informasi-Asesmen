@@ -5,10 +5,18 @@ export function apiBase(path) {
 export function getMediaUrl(path) {
     if (!path) return '';
     if (typeof path !== 'string') return '';
-    if (path.startsWith('data:') || path.startsWith('http://') || path.startsWith('https://')) {
-        return path;
+    const trimmed = path.trim();
+    if (!trimmed) return '';
+    if (
+        trimmed.startsWith('data:') ||
+        trimmed.startsWith('blob:') ||
+        trimmed.startsWith('http://') ||
+        trimmed.startsWith('https://') ||
+        trimmed.startsWith('/')
+    ) {
+        return trimmed;
     }
-    return `/storage/${path}`;
+    return `/storage/${trimmed}`;
 }
 
 export function authHeaders(session, extra = {}) {

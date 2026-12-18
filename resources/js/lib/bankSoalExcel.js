@@ -15,6 +15,16 @@ export const BANK_SOAL_EXCEL_HEADERS = [
     'Topik Materi',
     'Paket Soal (Opsional)',
     'Level Kognitif Bloom',
+    'Gambar Opsi A (Opsional)',
+    'Gambar Opsi B (Opsional)',
+    'Gambar Opsi C (Opsional)',
+    'Gambar Opsi D (Opsional)',
+    'Gambar Opsi E (Opsional)',
+    'Gambar Pasangan A (Mencocokkan)',
+    'Gambar Pasangan B (Mencocokkan)',
+    'Gambar Pasangan C (Mencocokkan)',
+    'Gambar Pasangan D (Mencocokkan)',
+    'Gambar Pasangan E (Mencocokkan)',
     'Kata Kunci Penilaian AI',
     'Bobot Aturan (Rule-Based)',
     'Bobot Makna (LSA)',
@@ -158,6 +168,16 @@ export function downloadBankSoalTemplateExcel(filename = 'Template_Import_Soal_S
         { wch: 22 }, // Topik Materi
         { wch: 24 }, // Paket Soal (Opsional)
         { wch: 22 }, // Level Kognitif Bloom
+        { wch: 25 }, // Gambar Opsi A (Opsional)
+        { wch: 25 }, // Gambar Opsi B (Opsional)
+        { wch: 25 }, // Gambar Opsi C (Opsional)
+        { wch: 25 }, // Gambar Opsi D (Opsional)
+        { wch: 25 }, // Gambar Opsi E (Opsional)
+        { wch: 30 }, // Gambar Pasangan A (Mencocokkan)
+        { wch: 30 }, // Gambar Pasangan B (Mencocokkan)
+        { wch: 30 }, // Gambar Pasangan C (Mencocokkan)
+        { wch: 30 }, // Gambar Pasangan D (Mencocokkan)
+        { wch: 30 }, // Gambar Pasangan E (Mencocokkan)
         { wch: 34 }, // Kata Kunci Penilaian AI
         { wch: 26 }, // Bobot Aturan (Rule-Based)
         { wch: 22 }, // Bobot Makna (LSA)
@@ -205,9 +225,17 @@ function detectImageMime(bytes, targetPath = '') {
     if (u8.length >= 3 && u8[0] === 0xff && u8[1] === 0xd8 && u8[2] === 0xff) {
         return 'image/jpeg';
     }
+    if (
+        u8.length >= 12 &&
+        u8[0] === 0x52 && u8[1] === 0x49 && u8[2] === 0x46 && u8[3] === 0x46 &&
+        u8[8] === 0x57 && u8[9] === 0x45 && u8[10] === 0x42 && u8[11] === 0x50
+    ) {
+        return 'image/webp';
+    }
     const lower = String(targetPath).toLowerCase();
     if (lower.endsWith('.png')) return 'image/png';
     if (lower.endsWith('.jpg') || lower.endsWith('.jpeg')) return 'image/jpeg';
+    if (lower.endsWith('.webp')) return 'image/webp';
     return null;
 }
 
@@ -243,7 +271,7 @@ function buildImageEntryResult(cfb, targetPath) {
     const u8 = entry.content instanceof Uint8Array ? entry.content : new Uint8Array(entry.content);
     const mime = detectImageMime(u8, cfbPath);
     if (!mime) {
-        return { error: 'Format gambar pada Excel tidak didukung (gunakan JPG, JPEG, atau PNG).' };
+        return { error: 'Format gambar pada Excel tidak didukung (gunakan JPG, JPEG, PNG, atau WEBP).' };
     }
     if (u8.length > MAX_IMAGE_BYTES) {
         return { error: 'Ukuran gambar pada Excel melebihi batas maksimal 2 MB.' };
@@ -252,17 +280,122 @@ function buildImageEntryResult(cfb, targetPath) {
     return { dataUrl: `data:${mime};base64,${base64}` };
 }
 
+function colLettersToIndex(letters = '') {
+    let idx = 0;
+    const upper = String(letters || '').toUpperCase();
+    for (let i = 0; i < upper.length; i += 1) {
+        idx = idx * 26 + (upper.charCodeAt(i) - 64);
+    }
+    return idx - 1; // 0-based
+}
+
+function classifyHeaderColumnForImage(rawHeader) {
+    const h = String(rawHeader || '')
+        .toLowerCase()
+        .replace(/\(.*?\)/g, ' ')
+        .replace(/[_\-]+/g, ' ')
+        .replace(/\s+/g, ' ')
+        .trim();
+
+    if (!h) return null;
+
+    if (h === 'gambar pendukung' || h === 'gambar soal' || h === 'gambar') {
+        return { kind: 'soal' };
+    }
+
+    const optImgMatch = h.match(/^gambar\s+(?:opsi|pilihan|kiri)\s*([a-z]|(?:1\d|2[0-6]|[1-9]))$/);
+    if (optImgMatch) {
+        const token = optImgMatch[1];
+        const idx = /^[a-z]$/.test(token) ? token.charCodeAt(0) - 97 : parseInt(token, 10) - 1;
+        return { kind: 'opsi', index: idx, priority: 2 };
+    }
+
+    const pairImgMatch = h.match(/^gambar\s+(?:pasangan|kanan)\s*([a-z]|(?:1\d|2[0-6]|[1-9]))$/);
+    if (pairImgMatch) {
+        const token = pairImgMatch[1];
+        const idx = /^[a-z]$/.test(token) ? token.charCodeAt(0) - 97 : parseInt(token, 10) - 1;
+        return { kind: 'pasangan', index: idx, priority: 2 };
+    }
+
+    // Jika guru menyisipkan gambar langsung di kolom Opsi A..Z (fallback priority 1)
+    const directOptMatch = h.match(/^(?:opsi|pilihan)\s*([a-z])$/);
+    if (directOptMatch) {
+        return { kind: 'opsi', index: directOptMatch[1].charCodeAt(0) - 97, priority: 1 };
+    }
+
+    return null;
+}
+
+function buildHeaderRoleMapFromWorksheet(worksheet) {
+    const colRoles = {};
+    if (!worksheet || !worksheet['!ref']) return colRoles;
+    try {
+        const range = XLSX.utils.decode_range(worksheet['!ref']);
+        const headerRow = range.s.r;
+        for (let c = range.s.c; c <= range.e.c; c += 1) {
+            const addr = XLSX.utils.encode_cell({ r: headerRow, c });
+            const cell = worksheet[addr];
+            if (!cell || cell.v === undefined || cell.v === null) continue;
+            const role = classifyHeaderColumnForImage(cell.v);
+            if (role) {
+                colRoles[c] = role;
+            }
+        }
+    } catch {
+        // ignore
+    }
+    return colRoles;
+}
+
 /**
- * Mengekstrak gambar yang disisipkan di dalam file .xlsx (baik melalui Insert -> Picture / Place over Cells
- * maupun Excel 365 Place in Cell) dan memetakannya ke nomor baris Excel (1-based: baris 2 = soal pertama).
+ * Mengekstrak seluruh gambar yang disisipkan di file .xlsx berdasarkan koordinat (baris, kolom)
+ * untuk Gambar Soal utama, Gambar Opsi A–E, dan Gambar Pasangan A–E (Mencocokkan).
+ * Mendukung Place over Cells (drawing1.xml) maupun Excel 365 Place in Cell (richData).
  */
-export function extractImagesByRowFromXlsxBinary(bstr) {
-    const rowImages = {};
-    if (!bstr || !CFB) return rowImages;
+export function extractCellImagesFromXlsxBinary(bstr, worksheet = null) {
+    const cellImages = {};
+    if (!bstr || !CFB) return cellImages;
+
+    const colRoles = buildHeaderRoleMapFromWorksheet(worksheet);
+
+    const ensureRowBucket = (excelRow) => {
+        if (!cellImages[excelRow]) {
+            cellImages[excelRow] = { soal: null, opsi: {}, pasangan: {}, errors: [] };
+        }
+        return cellImages[excelRow];
+    };
+
+    const recordImage = (excelRow, colIdx, imgResult) => {
+        if (!imgResult || excelRow < 2) return;
+        const bucket = ensureRowBucket(excelRow);
+
+        if (imgResult.error) {
+            bucket.errors.push(imgResult.error);
+            return;
+        }
+
+        const role = colIdx !== null && colIdx !== undefined ? colRoles[colIdx] : null;
+        if (role?.kind === 'opsi') {
+            const prev = bucket.opsi[role.index];
+            if (!prev || (role.priority || 1) >= (prev._priority || 1)) {
+                bucket.opsi[role.index] = { ...imgResult, _priority: role.priority || 1 };
+            }
+            return;
+        }
+        if (role?.kind === 'pasangan') {
+            if (!bucket.pasangan[role.index]) {
+                bucket.pasangan[role.index] = imgResult;
+            }
+            return;
+        }
+        if (role?.kind === 'soal' || !bucket.soal) {
+            bucket.soal = imgResult;
+        }
+    };
 
     try {
         const cfb = CFB.read(bstr, { type: 'binary' });
-        if (!cfb) return rowImages;
+        if (!cfb) return cellImages;
 
         // 1. Classic / Floating Drawings (xl/drawings/drawing1.xml)
         const drawingEntry = CFB.find(cfb, '/xl/drawings/drawing1.xml');
@@ -280,18 +413,18 @@ export function extractImagesByRowFromXlsxBinary(bstr) {
                 if (!fromMatch) continue;
 
                 const rowMatch = fromMatch[0].match(/<(?:xdr:)?row>\s*(\d+)\s*<\/(?:xdr:)?row>/i);
+                const colMatch = fromMatch[0].match(/<(?:xdr:)?col>\s*(\d+)\s*<\/(?:xdr:)?col>/i);
                 const blipMatch = block.match(/<(?:a:)?blip\b[^>]*?\b(?:r:)?embed\s*=\s*["']([^"']+)["']/i);
                 if (!rowMatch || !blipMatch) continue;
 
                 const excelRow = parseInt(rowMatch[1], 10) + 1; // 0-based -> 1-based Excel row
+                const colIdx = colMatch ? parseInt(colMatch[1], 10) : null;
                 const rId = blipMatch[1];
                 const target = relMap[rId];
                 if (!target || excelRow < 2) continue;
 
                 const imgResult = buildImageEntryResult(cfb, target);
-                if (imgResult && !rowImages[excelRow]) {
-                    rowImages[excelRow] = imgResult;
-                }
+                recordImage(excelRow, colIdx, imgResult);
             }
         }
 
@@ -305,7 +438,6 @@ export function extractImagesByRowFromXlsxBinary(bstr) {
             const richRelXml = uint8ToUtf8(richRelEntry.content);
             const richRelMap = parseRelsXml(uint8ToUtf8(richRelRelsEntry.content));
 
-            // Ordered list of rIds in richValueRel.xml
             const orderedRIds = [];
             const relTagRegex = /<(?:[\w]+:)?rel\b[^>]*?\b(?:r:)?id\s*=\s*["']([^"']+)["'][^>]*>/gi;
             let relMatch;
@@ -313,7 +445,6 @@ export function extractImagesByRowFromXlsxBinary(bstr) {
                 orderedRIds.push(relMatch[1]);
             }
 
-            // Optional rdrichvalue.xml mapping (rv index -> rel index)
             const rvToRelIdx = [];
             const rdRichValEntry = CFB.find(cfb, '/xl/richData/rdrichvalue.xml');
             if (rdRichValEntry && rdRichValEntry.content) {
@@ -326,7 +457,6 @@ export function extractImagesByRowFromXlsxBinary(bstr) {
                 }
             }
 
-            // Optional metadata.xml mapping (vm 1-based -> rv index)
             const vmToRvIdx = {};
             const metaEntry = CFB.find(cfb, '/xl/metadata.xml');
             if (metaEntry && metaEntry.content) {
@@ -351,11 +481,12 @@ export function extractImagesByRowFromXlsxBinary(bstr) {
                 }
             }
 
-            const cellRegex = /<c\b[^>]*?\br\s*=\s*["'][A-Z]+(\d+)["'][^>]*?\bvm\s*=\s*["'](\d+)["'][^>]*>/gi;
+            const cellRegex = /<c\b[^>]*?\br\s*=\s*["']([A-Z]+)(\d+)["'][^>]*?\bvm\s*=\s*["'](\d+)["'][^>]*>/gi;
             let cellMatch;
             while ((cellMatch = cellRegex.exec(sheetXml)) !== null) {
-                const excelRow = parseInt(cellMatch[1], 10);
-                const vmOneBased = parseInt(cellMatch[2], 10);
+                const colIdx = colLettersToIndex(cellMatch[1]);
+                const excelRow = parseInt(cellMatch[2], 10);
+                const vmOneBased = parseInt(cellMatch[3], 10);
                 if (excelRow < 2 || !vmOneBased) continue;
 
                 const rvIdx = vmToRvIdx[vmOneBased] !== undefined ? vmToRvIdx[vmOneBased] : vmOneBased - 1;
@@ -365,15 +496,29 @@ export function extractImagesByRowFromXlsxBinary(bstr) {
                 if (!target) continue;
 
                 const imgResult = buildImageEntryResult(cfb, target);
-                if (imgResult && !rowImages[excelRow]) {
-                    rowImages[excelRow] = imgResult;
-                }
+                recordImage(excelRow, colIdx, imgResult);
             }
         }
     } catch (err) {
         console.warn('Gagal mengekstrak gambar dari file Excel:', err);
     }
 
+    return cellImages;
+}
+
+/**
+ * Wrapper kompatibel untuk mengambil gambar pendukung utama per baris (1-based).
+ */
+export function extractImagesByRowFromXlsxBinary(bstr) {
+    const cellImages = extractCellImagesFromXlsxBinary(bstr, null);
+    const rowImages = {};
+    Object.entries(cellImages).forEach(([row, bucket]) => {
+        if (bucket.errors?.length > 0) {
+            rowImages[row] = { error: bucket.errors[0] };
+        } else if (bucket.soal) {
+            rowImages[row] = bucket.soal;
+        }
+    });
     return rowImages;
 }
 
@@ -431,27 +576,65 @@ function normalizeBenarSalahKey(raw) {
     return null;
 }
 
-function parseMenjodohkanFromExcel(opsiList, rawKunci) {
+function parseMenjodohkanFromExcel(slotEntries, rawKunci, opsiImages = {}, pasanganImages = {}) {
     const kiri = [];
     const kanan = [];
     const kunciMap = {};
+    const kiriImgMap = {};
+    const kananImgMap = {};
     const seenKiri = new Set();
     let hasDuplicateKiri = false;
 
-    const rawEntries = opsiList.length > 0
-        ? opsiList
-        : String(rawKunci || '')
-            .split(/[\r\n;]+/)
-            .map((s) => s.trim())
-            .filter(Boolean);
+    const hasSlotContent = slotEntries.some(
+        (entry, idx) => Boolean(String(entry || '').trim()) || Boolean(opsiImages[idx]?.dataUrl) || Boolean(pasanganImages[idx]?.dataUrl)
+    );
 
-    rawEntries.forEach((entry) => {
-        const str = String(entry || '').trim();
-        if (!str) return;
-        const pairMatch = str.match(/^(.+?)\s*(?:=>|->|\|)\s*(.+)$/);
-        if (pairMatch) {
-            const left = pairMatch[1].trim();
-            const right = pairMatch[2].trim();
+    if (hasSlotContent) {
+        slotEntries.forEach((rawEntry, idx) => {
+            const str = String(rawEntry || '').trim();
+            const leftImg = opsiImages[idx]?.dataUrl || null;
+            const rightImg = pasanganImages[idx]?.dataUrl || null;
+            if (!str && !leftImg && !rightImg) return;
+
+            let left = '';
+            let right = '';
+            let isDistractor = false;
+
+            const pairMatch = str.match(/^(.+?)\s*(?:=>|->|\|)\s*(.+)$/);
+            const leftOnlyArrow = str.match(/^(.+?)\s*(?:=>|->|\|)\s*$/);
+            const distractorMatch = str.match(/^(?:=>|->|\|)\s*(.+)$/);
+
+            if (pairMatch) {
+                left = pairMatch[1].trim();
+                right = pairMatch[2].trim();
+            } else if (leftOnlyArrow) {
+                left = leftOnlyArrow[1].trim();
+                if (rightImg) {
+                    right = `Pilihan Kanan ${idx + 1}`;
+                }
+            } else if (distractorMatch) {
+                isDistractor = true;
+                right = distractorMatch[1].trim();
+            } else if (!str && leftImg && rightImg) {
+                left = `Item Kiri ${idx + 1}`;
+                right = `Pilihan Kanan ${idx + 1}`;
+            } else if (!str && !leftImg && rightImg) {
+                isDistractor = true;
+                right = `Pengecoh ${idx + 1}`;
+            } else if (str && !rightImg && leftImg) {
+                // Teks tanpa pemisah panah: abaikan bila tidak berpasangan
+                return;
+            }
+
+            if (isDistractor) {
+                if (right) {
+                    if (!kanan.includes(right)) kanan.push(right);
+                    const distImg = rightImg || leftImg;
+                    if (distImg && !kananImgMap[right]) kananImgMap[right] = distImg;
+                }
+                return;
+            }
+
             if (left && right) {
                 if (seenKiri.has(left)) {
                     hasDuplicateKiri = true;
@@ -461,19 +644,64 @@ function parseMenjodohkanFromExcel(opsiList, rawKunci) {
                 }
                 if (!kanan.includes(right)) kanan.push(right);
                 kunciMap[left] = right;
+                if (leftImg && !kiriImgMap[left]) kiriImgMap[left] = leftImg;
+                if (rightImg && !kananImgMap[right]) kananImgMap[right] = rightImg;
             }
-            return;
-        }
-        const distractorMatch = str.match(/^(?:=>|->|\|)\s*(.+)$/);
-        if (distractorMatch) {
-            const right = distractorMatch[1].trim();
-            if (right && !kanan.includes(right)) {
-                kanan.push(right);
-            }
-        }
-    });
+        });
+    } else {
+        const fallbackEntries = String(rawKunci || '')
+            .split(/[\r\n;]+/)
+            .map((s) => s.trim())
+            .filter(Boolean);
 
-    return { kiri, kanan, kunciMap, hasDuplicateKiri };
+        fallbackEntries.forEach((str) => {
+            const pairMatch = str.match(/^(.+?)\s*(?:=>|->|\|)\s*(.+)$/);
+            if (pairMatch) {
+                const left = pairMatch[1].trim();
+                const right = pairMatch[2].trim();
+                if (left && right) {
+                    if (seenKiri.has(left)) {
+                        hasDuplicateKiri = true;
+                    } else {
+                        seenKiri.add(left);
+                        kiri.push(left);
+                    }
+                    if (!kanan.includes(right)) kanan.push(right);
+                    kunciMap[left] = right;
+                }
+                return;
+            }
+            const distractorMatch = str.match(/^(?:=>|->|\|)\s*(.+)$/);
+            if (distractorMatch) {
+                const right = distractorMatch[1].trim();
+                if (right && !kanan.includes(right)) {
+                    kanan.push(right);
+                }
+            }
+        });
+    }
+
+    const gambarOpsi =
+        Object.keys(kiriImgMap).length > 0 || Object.keys(kananImgMap).length > 0
+            ? { kiri: kiriImgMap, kanan: kananImgMap }
+            : null;
+
+    return { kiri, kanan, kunciMap, hasDuplicateKiri, gambarOpsi };
+}
+
+function resolveLetterShortcutKey(rawKey, opsiBySlot, cleanOptions) {
+    const trimmed = String(rawKey ?? '').trim();
+    if (!trimmed) return '';
+    if (cleanOptions.includes(trimmed)) return trimmed;
+
+    const letterMatch = trimmed.match(/^(?:opsi\s*)?([A-Za-z])$/);
+    if (letterMatch) {
+        const slotIdx = letterMatch[1].toUpperCase().charCodeAt(0) - 65;
+        if (opsiBySlot[slotIdx]) {
+            return opsiBySlot[slotIdx];
+        }
+    }
+    return trimmed;
 }
 
 function normalizeLevelKognitif(rawLevel) {
@@ -502,7 +730,7 @@ export function buildMapelLookup(mapelList = []) {
 }
 
 export function parseBankSoalExcelRows(dataRows, mapelList = [], options = {}) {
-    const { isGuru = false, rowImages = {}, defaultPaket = '' } = options;
+    const { isGuru = false, rowImages = {}, cellImages = {}, defaultPaket = '' } = options;
     const mapelLookup = buildMapelLookup(mapelList);
     const mapelGroup = {};
     const skippedRows = [];
@@ -519,16 +747,31 @@ export function parseBankSoalExcelRows(dataRows, mapelList = [], options = {}) {
                 v !== undefined &&
                 v !== null &&
                 String(v).trim() !== '' &&
-                !key.startsWith('gambar pendukung')
+                !key.startsWith('gambar pendukung') &&
+                !key.startsWith('gambar opsi') &&
+                !key.startsWith('gambar pasangan')
             ) {
                 hasAnyText = true;
             }
         });
 
-        const embeddedImg = rowImages[excelRow];
+        const cellBucket = cellImages[excelRow] || null;
+        const embeddedImg = cellBucket?.soal || rowImages[excelRow] || null;
+        const opsiImgs = cellBucket?.opsi || {};
+        const pasanganImgs = cellBucket?.pasangan || {};
+        const hasAnyEmbeddedImg =
+            Boolean(embeddedImg) ||
+            Object.keys(opsiImgs).length > 0 ||
+            Object.keys(pasanganImgs).length > 0 ||
+            Boolean(cellBucket?.errors?.length);
 
         // Abaikan baris yang benar-benar kosong
-        if (!hasAnyText && !embeddedImg) {
+        if (!hasAnyText && !hasAnyEmbeddedImg) {
+            return;
+        }
+
+        if (cellBucket?.errors?.length > 0) {
+            skippedRows.push(`Baris ${excelRow}: ${cellBucket.errors[0]}`);
             return;
         }
 
@@ -606,21 +849,37 @@ export function parseBankSoalExcelRows(dataRows, mapelList = [], options = {}) {
         ]);
         const levelKognitif = normalizeLevelKognitif(rawLevel);
 
-        const opsi = [];
-        const opsiA = getRowField(normalizedRow, ['opsi a', 'opsi_a', 'pilihan a']);
-        const opsiB = getRowField(normalizedRow, ['opsi b', 'opsi_b', 'pilihan b']);
-        const opsiC = getRowField(normalizedRow, ['opsi c', 'opsi_c', 'pilihan c']);
-        const opsiD = getRowField(normalizedRow, ['opsi d', 'opsi_d', 'pilihan d']);
-        const opsiE = getRowField(normalizedRow, ['opsi e', 'opsi_e', 'pilihan e']);
+        // Deteksi dinamis kolom Opsi A s/d Opsi Z (serta Gambar Opsi / Gambar Pasangan A s/d Z)
+        const rawSlots = Array.from({ length: 26 }, (_, slotIdx) => {
+            const lower = String.fromCharCode(97 + slotIdx);
+            return getRowField(normalizedRow, [
+                `opsi ${lower}`,
+                `opsi_${lower}`,
+                `pilihan ${lower}`,
+                `pilihan_${lower}`,
+            ]);
+        });
 
-        if (opsiA !== undefined) opsi.push(String(opsiA).trim());
-        if (opsiB !== undefined) opsi.push(String(opsiB).trim());
-        if (opsiC !== undefined) opsi.push(String(opsiC).trim());
-        if (opsiD !== undefined) opsi.push(String(opsiD).trim());
-        if (opsiE !== undefined) opsi.push(String(opsiE).trim());
+        const opsi = [];
+        const opsiBySlot = {};
+        const pgGambarOpsi = {};
+
+        rawSlots.forEach((rawVal, slotIdx) => {
+            const text = rawVal !== undefined ? String(rawVal).trim() : '';
+            const slotImg = opsiImgs[slotIdx]?.dataUrl || null;
+            if (!text && !slotImg) return;
+
+            const finalText = text || `Opsi ${String.fromCharCode(65 + slotIdx)}`;
+            opsi.push(finalText);
+            opsiBySlot[slotIdx] = finalText;
+            if (slotImg) {
+                pgGambarOpsi[finalText] = slotImg;
+            }
+        });
 
         let finalOpsiJawaban = opsi;
         let finalKunciJawaban = rawKunciJawaban !== undefined ? String(rawKunciJawaban).trim() : '';
+        let finalGambarOpsi = null;
 
         if (jenisSoal === 'benar_salah') {
             const normalizedBs = normalizeBenarSalahKey(rawKunciJawaban);
@@ -630,14 +889,15 @@ export function parseBankSoalExcelRows(dataRows, mapelList = [], options = {}) {
             }
             finalOpsiJawaban = ['Benar', 'Salah'];
             finalKunciJawaban = normalizedBs;
+            finalGambarOpsi = null;
         } else if (jenisSoal === 'menjodohkan') {
-            const parsedMatch = parseMenjodohkanFromExcel(opsi, rawKunciJawaban);
+            const parsedMatch = parseMenjodohkanFromExcel(rawSlots, rawKunciJawaban, opsiImgs, pasanganImgs);
             if (parsedMatch.hasDuplicateKiri) {
                 skippedRows.push(`Baris ${excelRow}: Pernyataan sisi kiri pada soal Mencocokkan tidak boleh duplikat.`);
                 return;
             }
             if (parsedMatch.kiri.length < 2) {
-                skippedRows.push(`Baris ${excelRow}: Soal Mencocokkan membutuhkan minimal 2 pasangan dengan format 'Kiri => Kanan' pada Opsi A–E (atau Kunci Jawaban).`);
+                skippedRows.push(`Baris ${excelRow}: Soal Mencocokkan membutuhkan minimal 2 pasangan dengan format 'Kiri => Kanan' pada Opsi A–E (atau pasangan gambar kiri & kanan).`);
                 return;
             }
             finalOpsiJawaban = {
@@ -645,6 +905,17 @@ export function parseBankSoalExcelRows(dataRows, mapelList = [], options = {}) {
                 kanan: parsedMatch.kanan,
             };
             finalKunciJawaban = JSON.stringify(parsedMatch.kunciMap);
+            finalGambarOpsi = parsedMatch.gambarOpsi;
+        } else if (jenisSoal === 'pilihan_ganda') {
+            finalKunciJawaban = resolveLetterShortcutKey(finalKunciJawaban, opsiBySlot, opsi);
+            finalGambarOpsi = Object.keys(pgGambarOpsi).length > 0 ? pgGambarOpsi : null;
+        } else if (jenisSoal === 'pilihan_ganda_kompleks') {
+            const resolvedKeys = finalKunciJawaban
+                .split(',')
+                .map((part) => resolveLetterShortcutKey(part, opsiBySlot, opsi))
+                .filter(Boolean);
+            finalKunciJawaban = resolvedKeys.join(', ');
+            finalGambarOpsi = Object.keys(pgGambarOpsi).length > 0 ? pgGambarOpsi : null;
         }
 
         const rawKeywords = getRowField(normalizedRow, [
@@ -728,6 +999,7 @@ export function parseBankSoalExcelRows(dataRows, mapelList = [], options = {}) {
             paket_soal: paketSoal,
             level_kognitif: levelKognitif,
             opsi_jawaban: finalOpsiJawaban,
+            gambar_opsi: finalGambarOpsi,
             gambar_soal_base64: embeddedImg?.dataUrl || null,
             keywords,
             rule_weight: parseDecimal(rawRuleWeight, 0),

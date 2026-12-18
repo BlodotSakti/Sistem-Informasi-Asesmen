@@ -151,7 +151,7 @@ class GuruController extends Controller
      */
     public function bankSoalStore(Request $request): JsonResponse
     {
-        $validator = validator($request->all(), [
+        $validator = validator($request->all(), array_merge([
             'id_mapel' => ['required', 'integer', 'exists:mata_pelajaran,id_mapel'],
             'isi_soal' => ['required', 'string'],
             'jenis_soal' => ['required', 'in:pilihan_ganda,esai,pilihan_ganda_kompleks,benar_salah,menjodohkan'],
@@ -172,13 +172,13 @@ class GuruController extends Controller
             'math_weight' => ['nullable', 'numeric', 'min:0', 'max:1'],
             'tgate' => ['nullable', 'numeric', 'min:0', 'max:100'],
             'required_keywords_count' => ['nullable', 'integer', 'min:1'],
-        ], [
+        ], BankSoal::optionImageValidationRules()), array_merge([
             'gambar_soal.max' => 'Ukuran berkas gambar pendukung tidak boleh melebihi 2 MB.',
             'gambar_soal.mimes' => 'Format berkas gambar harus berupa JPG, JPEG, PNG, atau WEBP.',
             'gambar_soal.image' => 'Berkas gambar pendukung harus berupa gambar yang valid.',
             'audio_soal.max' => 'Ukuran berkas audio pendukung tidak boleh melebihi 10 MB.',
             'audio_soal.mimes' => 'Format berkas audio harus berupa MP3, WAV, M4A, OGG, atau AAC.',
-        ]);
+        ], BankSoal::optionImageValidationMessages()));
 
         $validator->after(function ($validator) use ($request): void {
             $jenisSoal = $request->input('jenis_soal');
@@ -276,6 +276,7 @@ class GuruController extends Controller
 
         $data['created_by'] = $request->user()->id_pengguna;
         $data['opsi_jawaban'] = $cleanOptions;
+        $data['gambar_opsi'] = BankSoal::resolveGambarOpsiFromRequest($request, $data['jenis_soal'], $cleanOptions, null);
         $data['paket_soal'] = isset($data['paket_soal']) && trim((string) $data['paket_soal']) !== '' ? trim((string) $data['paket_soal']) : null;
 
         return response()->json(BankSoal::create($data), 201);
@@ -290,7 +291,7 @@ class GuruController extends Controller
         $guruId = $request->user()->guru->id_guru;
         $bankSoal = BankSoal::query()->where('created_by', $penggunaId)->findOrFail($id_soal);
 
-        $validator = validator($request->all(), [
+        $validator = validator($request->all(), array_merge([
             'id_mapel' => ['required', 'integer', 'exists:mata_pelajaran,id_mapel'],
             'isi_soal' => ['required', 'string'],
             'jenis_soal' => ['required', 'in:pilihan_ganda,esai,pilihan_ganda_kompleks,benar_salah,menjodohkan'],
@@ -311,13 +312,13 @@ class GuruController extends Controller
             'math_weight' => ['nullable', 'numeric', 'min:0', 'max:1'],
             'tgate' => ['nullable', 'numeric', 'min:0', 'max:100'],
             'required_keywords_count' => ['nullable', 'integer', 'min:1'],
-        ], [
+        ], BankSoal::optionImageValidationRules()), array_merge([
             'gambar_soal.max' => 'Ukuran berkas gambar pendukung tidak boleh melebihi 2 MB.',
             'gambar_soal.mimes' => 'Format berkas gambar harus berupa JPG, JPEG, PNG, atau WEBP.',
             'gambar_soal.image' => 'Berkas gambar pendukung harus berupa gambar yang valid.',
             'audio_soal.max' => 'Ukuran berkas audio pendukung tidak boleh melebihi 10 MB.',
             'audio_soal.mimes' => 'Format berkas audio harus berupa MP3, WAV, M4A, OGG, atau AAC.',
-        ]);
+        ], BankSoal::optionImageValidationMessages()));
 
         $validator->after(function ($validator) use ($request): void {
             $jenisSoal = $request->input('jenis_soal');
@@ -435,6 +436,12 @@ class GuruController extends Controller
         }
 
         $data['opsi_jawaban'] = $cleanOptions;
+        $data['gambar_opsi'] = BankSoal::resolveGambarOpsiFromRequest(
+            $request,
+            $data['jenis_soal'],
+            $cleanOptions,
+            is_array($bankSoal->gambar_opsi) ? $bankSoal->gambar_opsi : null
+        );
         $data['paket_soal'] = isset($data['paket_soal']) && trim((string) $data['paket_soal']) !== '' ? trim((string) $data['paket_soal']) : null;
         $bankSoal->update($data);
 
@@ -501,6 +508,7 @@ class GuruController extends Controller
             'soal.*.paket_soal' => ['nullable', 'string', 'max:100'],
             'soal.*.level_kognitif' => ['required', 'in:C1,C2,C3,C4,C5,C6'],
             'soal.*.opsi_jawaban' => ['nullable'],
+            'soal.*.gambar_opsi' => ['nullable', 'array'],
             'soal.*.keywords' => ['nullable', 'array'],
             'soal.*.rule_weight' => ['nullable', 'numeric'],
             'soal.*.lsa_weight' => ['nullable', 'numeric'],
@@ -538,6 +546,9 @@ class GuruController extends Controller
             }
             unset($soal['gambar_soal_base64']);
 
+            $rawGambarOpsi = $soal['gambar_opsi'] ?? null;
+            $soal['gambar_opsi'] = null;
+
             if ($soal['jenis_soal'] === 'esai') {
                 $soal['opsi_jawaban'] = [];
             } elseif ($soal['jenis_soal'] === 'benar_salah') {
@@ -557,6 +568,9 @@ class GuruController extends Controller
                 } else {
                     $soal['opsi_jawaban'] = $parsed['opsi'];
                     $soal['kunci_jawaban'] = json_encode($parsed['kunci'], JSON_UNESCAPED_UNICODE);
+                    $validatedImg = BankSoal::validateAndCleanBulkGambarOpsi($rawGambarOpsi, 'menjodohkan', $parsed['opsi'], $index + 2);
+                    $soal['gambar_opsi'] = $validatedImg['gambar_opsi'];
+                    $errors = array_merge($errors, $validatedImg['errors']);
                 }
             } else {
                 $opsiJawaban = collect((array) ($soal['opsi_jawaban'] ?? []))->map(fn($val) => trim((string) $val));
@@ -580,6 +594,10 @@ class GuruController extends Controller
                     }
                     $soal['kunci_jawaban'] = $kunci;
                 }
+
+                $validatedImg = BankSoal::validateAndCleanBulkGambarOpsi($rawGambarOpsi, $soal['jenis_soal'], $opsiJawaban->all(), $index + 2);
+                $soal['gambar_opsi'] = $validatedImg['gambar_opsi'];
+                $errors = array_merge($errors, $validatedImg['errors']);
             }
             
             $isEsaiWithoutWeights = ($soal['jenis_soal'] ?? '') === 'esai'
@@ -679,6 +697,7 @@ class GuruController extends Controller
                 'isi_soal' => $bs->isi_soal,
                 'jenis_soal' => $bs->jenis_soal,
                 'opsi_jawaban' => $bs->opsi_jawaban,
+                'gambar_opsi' => $bs->gambar_opsi,
                 'kunci_jawaban' => $bs->kunci_jawaban,
                 'keywords' => $bs->keywords,
                 'level_kognitif' => $bs->level_kognitif,
@@ -849,6 +868,7 @@ class GuruController extends Controller
                 'maks_percobaan' => $sesi->boleh_ulang ? $sesi->maks_percobaan : null,
                 'distribusi_paket' => (bool) $sesi->distribusi_paket,
                 'acak_soal' => (bool) $sesi->acak_soal,
+                'acak_opsi' => (bool) $sesi->acak_opsi,
                 'multi_paket_aktif' => $sesi->isMultiPaketAktif(),
                 'can_manage' => $canManage,
                 'is_wali_readonly' => !$canManage,
@@ -944,6 +964,7 @@ class GuruController extends Controller
                     'isi_soal' => $bs->isi_soal,
                     'jenis_soal' => $bs->jenis_soal,
                     'opsi_jawaban' => is_array($bs->opsi_jawaban) ? $bs->opsi_jawaban : [],
+                    'gambar_opsi' => is_array($bs->gambar_opsi) ? $bs->gambar_opsi : [],
                     'kunci_jawaban' => $kunci,
                     'keywords' => $keywords,
                     'rule_weight' => $bs->rule_weight,
@@ -1429,6 +1450,7 @@ class GuruController extends Controller
             'tampilkan_kunci' => ['sometimes', 'boolean'],
             'distribusi_paket' => ['sometimes', 'boolean'],
             'acak_soal' => ['sometimes', 'boolean'],
+            'acak_opsi' => ['sometimes', 'boolean'],
             'soal' => ['required', 'array', 'min:1'],
             'soal.*.id_soal' => ['required', 'integer', 'exists:bank_soal,id_soal'],
             'soal.*.bobot_nilai' => ['required', 'numeric', 'min:0'],
@@ -1474,6 +1496,7 @@ class GuruController extends Controller
                 'tampilkan_kunci' => $data['tampilkan_kunci'] ?? true,
                 'distribusi_paket' => $data['distribusi_paket'] ?? false,
                 'acak_soal' => $data['acak_soal'] ?? false,
+                'acak_opsi' => $data['acak_opsi'] ?? false,
                 'token' => $data['token'] ?? strtoupper(\Illuminate\Support\Str::random(6)),
             ]);
 
@@ -1670,6 +1693,7 @@ class GuruController extends Controller
             'tampilkan_kunci' => ['sometimes', 'boolean'],
             'distribusi_paket' => ['sometimes', 'boolean'],
             'acak_soal' => ['sometimes', 'boolean'],
+            'acak_opsi' => ['sometimes', 'boolean'],
             'soal' => ['required', 'array', 'min:1'],
             'soal.*.id_soal' => ['required', 'integer', 'exists:bank_soal,id_soal'],
             'soal.*.bobot_nilai' => ['required', 'numeric', 'min:0'],
@@ -1720,6 +1744,7 @@ class GuruController extends Controller
                 'tampilkan_kunci' => $data['tampilkan_kunci'] ?? $sesi->tampilkan_kunci,
                 'distribusi_paket' => $data['distribusi_paket'] ?? $sesi->distribusi_paket ?? false,
                 'acak_soal' => $data['acak_soal'] ?? $sesi->acak_soal ?? false,
+                'acak_opsi' => $data['acak_opsi'] ?? $sesi->acak_opsi ?? false,
                 'token' => $data['token'] ?? $sesi->token,
             ]);
 

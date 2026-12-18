@@ -6,6 +6,7 @@ import AnalisisDiagnostikCard from '../components/ui/AnalisisDiagnostikCard';
 import ImageLightboxModal from '../components/ui/ImageLightboxModal';
 import CbtAudioPlayer from '../components/ui/CbtAudioPlayer';
 import { MenjodohkanReviewList } from '../components/ui/SoalJenisEditor';
+import { getPgOptionImage, shouldHidePgOptionText } from '../lib/soalHelpers';
 import { siswaNavigation } from './siswa/siswaNavigation';
 import { apiFetch, getMediaUrl } from '../lib/api';
 import { hasActiveSession } from '../lib/session';
@@ -23,6 +24,12 @@ export default function SiswaCbtHistoryPage({ session, onLogout }) {
     const [searchTerm, setSearchTerm] = useState('');
     const [popup, setPopup] = useState(null);
     const [zoomedImageUrl, setZoomedImageUrl] = useState(null);
+    const [zoomedImageCaption, setZoomedImageCaption] = useState('');
+
+    const openZoomModal = (url, caption = '') => {
+        setZoomedImageUrl(url || null);
+        setZoomedImageCaption(caption || '');
+    };
 
     useEffect(() => {
         if (!hasActiveSession(session)) return;
@@ -437,6 +444,7 @@ export default function SiswaCbtHistoryPage({ session, onLogout }) {
                                                                         ...dj,
                                                                         gambar_soal: dj.gambar_soal ?? base.gambar_soal,
                                                                         gambar_soal_url: dj.gambar_soal_url ?? base.gambar_soal_url,
+                                                                        gambar_opsi: dj.gambar_opsi ?? base.gambar_opsi,
                                                                         audio_soal: dj.audio_soal ?? base.audio_soal,
                                                                         audio_soal_url: dj.audio_soal_url ?? base.audio_soal_url,
                                                                         batas_putar_audio: dj.batas_putar_audio ?? base.batas_putar_audio,
@@ -510,6 +518,8 @@ export default function SiswaCbtHistoryPage({ session, onLogout }) {
                                                                                     opsiJawaban={item.opsi_jawaban}
                                                                                     jawabanSiswa={jawabanSiswa}
                                                                                     kunciJawaban={item.kunci_jawaban}
+                                                                                    gambarOpsi={item.gambar_opsi}
+                                                                                    onZoomImage={(url, caption) => openZoomModal(url, caption)}
                                                                                     showKunci={reviewData.sesi?.tampilkan_kunci !== false}
                                                                                 />
                                                                             </div>
@@ -523,6 +533,12 @@ export default function SiswaCbtHistoryPage({ session, onLogout }) {
 
                                                                                     const isCorrectOption = kunciArr.includes(opsi);
                                                                                     const isChosenOption = jawabanArr.includes(opsi);
+                                                                                    const optImgRaw = getPgOptionImage(item.gambar_opsi, opsi);
+                                                                                    const optImgSrc = optImgRaw ? getMediaUrl(optImgRaw) : null;
+                                                                                    const letter = String.fromCharCode(65 + oIdx);
+                                                                                    const isReviewAcakOpsi = Boolean(reviewData.sesi?.acak_opsi);
+                                                                                    const hideOptionText = shouldHidePgOptionText(opsi, Boolean(optImgSrc), isReviewAcakOpsi);
+                                                                                    const zoomCaption = hideOptionText ? `Opsi ${letter}` : `Opsi ${letter} — ${opsi}`;
 
                                                                                     let style = 'border-border bg-white text-slate-600';
                                                                                     let label = '';
@@ -551,12 +567,37 @@ export default function SiswaCbtHistoryPage({ session, onLogout }) {
                                                                                     }
 
                                                                                     return (
-                                                                                        <div key={oIdx} className={`rounded-xl border px-4 py-3 text-sm flex items-center justify-between transition-all ${style}`}>
-                                                                                            <div className="flex items-center gap-3">
-                                                                                                <span className={`text-lg font-bold ${icon === '○' ? 'text-slate-300' : ''}`}>{icon}</span>
-                                                                                                <span className="font-medium">{opsi}</span>
+                                                                                        <div key={oIdx} className={`rounded-xl border px-3.5 sm:px-4 py-3 text-sm flex flex-col gap-2 transition-all ${style}`}>
+                                                                                            <div className="flex flex-wrap items-center justify-between gap-2">
+                                                                                                <div className="flex items-center gap-2.5 min-w-0">
+                                                                                                    <span className={`text-lg font-bold shrink-0 ${icon === '○' ? 'text-slate-300' : ''}`}>{icon}</span>
+                                                                                                    <span className="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-lg border border-current/20 bg-white/70 text-xs font-bold">
+                                                                                                        {letter}
+                                                                                                    </span>
+                                                                                                    {!hideOptionText && (
+                                                                                                        <span className="font-medium break-words">{opsi}</span>
+                                                                                                    )}
+                                                                                                </div>
+                                                                                                {label && <span className="text-[11px] sm:text-xs font-bold uppercase tracking-wider opacity-80">{label}</span>}
                                                                                             </div>
-                                                                                            {label && <span className="text-xs font-bold uppercase tracking-wider opacity-80">{label}</span>}
+                                                                                            {optImgSrc && (
+                                                                                                <div className="pl-7 inline-flex flex-wrap items-center gap-2">
+                                                                                                    <img
+                                                                                                        src={optImgSrc}
+                                                                                                        alt={hideOptionText ? `Gambar Opsi ${letter}` : `Gambar opsi ${opsi}`}
+                                                                                                        onClick={() => openZoomModal(optImgSrc, zoomCaption)}
+                                                                                                        title="Klik untuk memperbesar gambar"
+                                                                                                        className="max-h-28 sm:max-h-32 max-w-full cursor-zoom-in rounded-lg border border-slate-200 bg-white object-contain p-1 shadow-2xs transition hover:opacity-95"
+                                                                                                    />
+                                                                                                    <button
+                                                                                                        type="button"
+                                                                                                        onClick={() => openZoomModal(optImgSrc, zoomCaption)}
+                                                                                                        className="rounded-lg border border-primary/25 bg-white px-2.5 py-1 text-xs font-semibold text-primary hover:bg-primary/5"
+                                                                                                    >
+                                                                                                        🔍 Perbesar
+                                                                                                    </button>
+                                                                                                </div>
+                                                                                            )}
                                                                                         </div>
                                                                                     );
                                                                                 })}
@@ -611,8 +652,12 @@ export default function SiswaCbtHistoryPage({ session, onLogout }) {
             <PopupModal popup={popup} onClose={() => setPopup(null)} />
             <ImageLightboxModal
                 imageUrl={zoomedImageUrl}
-                alt="Pratinjau Gambar Soal Diperbesar"
-                onClose={() => setZoomedImageUrl(null)}
+                alt={zoomedImageCaption || 'Pratinjau Gambar Soal Diperbesar'}
+                caption={zoomedImageCaption}
+                onClose={() => {
+                    setZoomedImageUrl(null);
+                    setZoomedImageCaption('');
+                }}
             />
         </DashboardLayout>
     );

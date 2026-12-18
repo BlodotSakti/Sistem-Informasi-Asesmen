@@ -22,7 +22,7 @@ class AdminBankSoalController extends Controller
 
     public function store(Request $request): JsonResponse
     {
-        $validator = validator($request->all(), [
+        $validator = validator($request->all(), array_merge([
             'id_mapel' => ['required', 'integer', 'exists:mata_pelajaran,id_mapel'],
             'isi_soal' => ['required', 'string'],
             'jenis_soal' => ['required', 'in:pilihan_ganda,esai,pilihan_ganda_kompleks,benar_salah,menjodohkan'],
@@ -43,13 +43,13 @@ class AdminBankSoalController extends Controller
             'math_weight' => ['nullable', 'numeric', 'min:0', 'max:1'],
             'tgate' => ['nullable', 'numeric', 'min:0', 'max:100'],
             'required_keywords_count' => ['nullable', 'integer', 'min:1'],
-        ], [
+        ], BankSoal::optionImageValidationRules()), array_merge([
             'gambar_soal.max' => 'Ukuran berkas gambar pendukung tidak boleh melebihi 2 MB.',
             'gambar_soal.mimes' => 'Format berkas gambar harus berupa JPG, JPEG, PNG, atau WEBP.',
             'gambar_soal.image' => 'Berkas gambar pendukung harus berupa gambar yang valid.',
             'audio_soal.max' => 'Ukuran berkas audio pendukung tidak boleh melebihi 10 MB.',
             'audio_soal.mimes' => 'Format berkas audio harus berupa MP3, WAV, M4A, OGG, atau AAC.',
-        ]);
+        ], BankSoal::optionImageValidationMessages()));
 
         $validator->after(function ($validator) use ($request): void {
             $jenisSoal = $request->input('jenis_soal');
@@ -129,6 +129,7 @@ class AdminBankSoalController extends Controller
 
         $data['created_by'] = $request->user()->id_pengguna;
         $data['opsi_jawaban'] = $cleanOptions;
+        $data['gambar_opsi'] = BankSoal::resolveGambarOpsiFromRequest($request, $data['jenis_soal'], $cleanOptions, null);
         $data['paket_soal'] = isset($data['paket_soal']) && trim((string) $data['paket_soal']) !== '' ? trim((string) $data['paket_soal']) : null;
 
         $soal = BankSoal::create($data);
@@ -147,7 +148,7 @@ class AdminBankSoalController extends Controller
     {
         $bankSoal = BankSoal::query()->findOrFail($id_soal);
 
-        $validator = validator($request->all(), [
+        $validator = validator($request->all(), array_merge([
             'id_mapel' => ['required', 'integer', 'exists:mata_pelajaran,id_mapel'],
             'isi_soal' => ['required', 'string'],
             'jenis_soal' => ['required', 'in:pilihan_ganda,esai,pilihan_ganda_kompleks,benar_salah,menjodohkan'],
@@ -168,13 +169,13 @@ class AdminBankSoalController extends Controller
             'math_weight' => ['nullable', 'numeric', 'min:0', 'max:1'],
             'tgate' => ['nullable', 'numeric', 'min:0', 'max:100'],
             'required_keywords_count' => ['nullable', 'integer', 'min:1'],
-        ], [
+        ], BankSoal::optionImageValidationRules()), array_merge([
             'gambar_soal.max' => 'Ukuran berkas gambar pendukung tidak boleh melebihi 2 MB.',
             'gambar_soal.mimes' => 'Format berkas gambar harus berupa JPG, JPEG, PNG, atau WEBP.',
             'gambar_soal.image' => 'Berkas gambar pendukung harus berupa gambar yang valid.',
             'audio_soal.max' => 'Ukuran berkas audio pendukung tidak boleh melebihi 10 MB.',
             'audio_soal.mimes' => 'Format berkas audio harus berupa MP3, WAV, M4A, OGG, atau AAC.',
-        ]);
+        ], BankSoal::optionImageValidationMessages()));
 
         $validator->after(function ($validator) use ($request): void {
             $jenisSoal = $request->input('jenis_soal');
@@ -276,6 +277,12 @@ class AdminBankSoalController extends Controller
         }
 
         $data['opsi_jawaban'] = $cleanOptions;
+        $data['gambar_opsi'] = BankSoal::resolveGambarOpsiFromRequest(
+            $request,
+            $data['jenis_soal'],
+            $cleanOptions,
+            is_array($bankSoal->gambar_opsi) ? $bankSoal->gambar_opsi : null
+        );
         $data['paket_soal'] = isset($data['paket_soal']) && trim((string) $data['paket_soal']) !== '' ? trim((string) $data['paket_soal']) : null;
 
         $bankSoal->update($data);
@@ -318,6 +325,7 @@ class AdminBankSoalController extends Controller
             'soal.*.paket_soal' => ['nullable', 'string', 'max:100'],
             'soal.*.level_kognitif' => ['required', 'in:C1,C2,C3,C4,C5,C6'],
             'soal.*.opsi_jawaban' => ['nullable'],
+            'soal.*.gambar_opsi' => ['nullable', 'array'],
             'soal.*.keywords' => ['nullable', 'array'],
             'soal.*.rule_weight' => ['nullable', 'numeric'],
             'soal.*.lsa_weight' => ['nullable', 'numeric'],
@@ -353,6 +361,9 @@ class AdminBankSoalController extends Controller
             }
             unset($soal['gambar_soal_base64']);
 
+            $rawGambarOpsi = $soal['gambar_opsi'] ?? null;
+            $soal['gambar_opsi'] = null;
+
             if ($soal['jenis_soal'] === 'esai') {
                 $soal['opsi_jawaban'] = [];
             } elseif ($soal['jenis_soal'] === 'benar_salah') {
@@ -372,6 +383,9 @@ class AdminBankSoalController extends Controller
                 } else {
                     $soal['opsi_jawaban'] = $parsed['opsi'];
                     $soal['kunci_jawaban'] = json_encode($parsed['kunci'], JSON_UNESCAPED_UNICODE);
+                    $validatedImg = BankSoal::validateAndCleanBulkGambarOpsi($rawGambarOpsi, 'menjodohkan', $parsed['opsi'], $index + 2);
+                    $soal['gambar_opsi'] = $validatedImg['gambar_opsi'];
+                    $errors = array_merge($errors, $validatedImg['errors']);
                 }
             } else {
                 $opsiJawaban = collect((array) ($soal['opsi_jawaban'] ?? []))->map(fn($val) => trim((string) $val));
@@ -394,6 +408,10 @@ class AdminBankSoalController extends Controller
                     }
                     $soal['kunci_jawaban'] = $kunci;
                 }
+
+                $validatedImg = BankSoal::validateAndCleanBulkGambarOpsi($rawGambarOpsi, $soal['jenis_soal'], $opsiJawaban->all(), $index + 2);
+                $soal['gambar_opsi'] = $validatedImg['gambar_opsi'];
+                $errors = array_merge($errors, $validatedImg['errors']);
             }
 
             $isEsaiWithoutWeights = ($soal['jenis_soal'] ?? '') === 'esai'

@@ -78,6 +78,7 @@ export default function GuruJadwalCbtPage({ session, onLogout }) {
         tampilkan_kunci: true,
         distribusi_paket: false,
         acak_soal: false,
+        acak_opsi: false,
         token: '',
     });
     const [selectedSoalMap, setSelectedSoalMap] = useState({});
@@ -496,6 +497,7 @@ export default function GuruJadwalCbtPage({ session, onLogout }) {
             ['Waktu Mulai', tanggal],
             ['Mode Paket Soal', isMulti ? `Multi-Paket Otomatis (${groups.map((g) => g.nama).join(', ')}) — tiap siswa mendapat 1 paket` : 'Satu set soal untuk semua siswa'],
             ['Acak Urutan Soal', isAcak ? 'Ya — urutan tampil berbeda tiap siswa' : 'Tidak'],
+            ['Acak Opsi Jawaban', sesi?.acak_opsi ? 'Ya — urutan pilihan jawaban berbeda tiap siswa' : 'Tidak'],
             ['Total Siswa', sortedSiswa.length],
             [],
             [isMulti ? 'REKAP PER PAKET' : 'REKAP NILAI'],
@@ -931,6 +933,7 @@ export default function GuruJadwalCbtPage({ session, onLogout }) {
                     tampilkan_kunci: sesiForm.tampilkan_kunci,
                     distribusi_paket: !!sesiForm.distribusi_paket,
                     acak_soal: !!sesiForm.acak_soal,
+                    acak_opsi: !!sesiForm.acak_opsi,
                     token: sesiForm.token,
                     soal: soalArr,
                 }),
@@ -942,7 +945,7 @@ export default function GuruJadwalCbtPage({ session, onLogout }) {
             setSelectedSoalMap({});
             setAutoDistributeBobot(true);
             setSesiForm({
-                id_kelas: '', id_mapel: '', tipe_soal: '', jenis_asesmen: 'ujian', waktu_mulai: '', waktu_selesai: '', durasi_menit: 60, target_bobot_total: 100, boleh_ulang: false, maks_percobaan: '', tampilkan_kunci: true, distribusi_paket: false, acak_soal: false, token: ''
+                id_kelas: '', id_mapel: '', tipe_soal: '', jenis_asesmen: 'ujian', waktu_mulai: '', waktu_selesai: '', durasi_menit: 60, target_bobot_total: 100, boleh_ulang: false, maks_percobaan: '', tampilkan_kunci: true, distribusi_paket: false, acak_soal: false, acak_opsi: false, token: ''
             });
             setBankSearch('');
             setBankFilterPaket('');
@@ -971,6 +974,7 @@ export default function GuruJadwalCbtPage({ session, onLogout }) {
             tampilkan_kunci: item.tampilkan_kunci !== undefined ? !!item.tampilkan_kunci : true,
             distribusi_paket: !!item.distribusi_paket,
             acak_soal: !!item.acak_soal,
+            acak_opsi: !!item.acak_opsi,
             token: item.token || '',
         });
 
@@ -1148,7 +1152,19 @@ export default function GuruJadwalCbtPage({ session, onLogout }) {
                                 <h3 className="mt-3 text-2xl sm:text-3xl font-extrabold tracking-tight text-[#EEDCC8]">Jadwal CBT</h3>
                                 <p className="mt-2 max-w-xl text-base text-accent">Buat dan kelola sesi ujian (Computer Based Test) untuk siswa-siswi Anda di sini.</p>
                                 <div className="mt-8">
-                                    <button onClick={() => setIsSesiModalOpen(true)} type="button" className="rounded-full border border-[#EEDCC8]/20 bg-white/10 px-6 py-3 text-sm font-semibold text-[#EEDCC8] shadow-md transition-all hover:bg-white/20 hover:scale-105 backdrop-blur-md whitespace-nowrap">
+                                    <button
+                                        onClick={() => {
+                                            setEditingSesiId(null);
+                                            setSelectedSoalMap({});
+                                            setAutoDistributeBobot(true);
+                                            setSesiForm({
+                                                id_kelas: '', id_mapel: '', tipe_soal: '', jenis_asesmen: 'ujian', waktu_mulai: '', waktu_selesai: '', durasi_menit: 60, target_bobot_total: 100, boleh_ulang: false, maks_percobaan: '', tampilkan_kunci: true, distribusi_paket: false, acak_soal: false, acak_opsi: false, token: ''
+                                            });
+                                            setIsSesiModalOpen(true);
+                                        }}
+                                        type="button"
+                                        className="rounded-full border border-[#EEDCC8]/20 bg-white/10 px-6 py-3 text-sm font-semibold text-[#EEDCC8] shadow-md transition-all hover:bg-white/20 hover:scale-105 backdrop-blur-md whitespace-nowrap"
+                                    >
                                         + Buat Jadwal CBT
                                     </button>
                                 </div>
@@ -1496,6 +1512,11 @@ export default function GuruJadwalCbtPage({ session, onLogout }) {
                                                     {sesiDetailData.sesi?.acak_soal && (
                                                         <span className="inline-flex items-center gap-1 rounded-full bg-indigo-100 px-2.5 py-0.5 text-xs font-bold text-indigo-700 border border-indigo-200">
                                                             🔀 Acak Urutan Soal
+                                                        </span>
+                                                    )}
+                                                    {sesiDetailData.sesi?.acak_opsi && (
+                                                        <span className="inline-flex items-center gap-1 rounded-full bg-sky-100 px-2.5 py-0.5 text-xs font-bold text-sky-700 border border-sky-200">
+                                                            🔀 Acak Opsi Jawaban
                                                         </span>
                                                     )}
                                                 </div>
@@ -1929,6 +1950,8 @@ export default function GuruJadwalCbtPage({ session, onLogout }) {
                                                                                                     opsiJawaban={soal.opsi_jawaban}
                                                                                                     jawabanSiswa={dj?.jawaban_siswa}
                                                                                                     kunciJawaban={kunci}
+                                                                                                    gambarOpsi={soal.gambar_opsi}
+                                                                                                    onZoomImage={(url) => setZoomedImageUrl(url)}
                                                                                                     showKunci={true}
                                                                                                 />
                                                                                             ) : (
@@ -2351,11 +2374,34 @@ export default function GuruJadwalCbtPage({ session, onLogout }) {
                                         <button
                                             type="button"
                                             role="switch"
+                                            aria-label="Acak Urutan Nomor Soal"
                                             aria-checked={sesiForm.acak_soal}
                                             onClick={() => setSesiForm(c => ({ ...c, acak_soal: !c.acak_soal }))}
                                             className={`relative inline-flex h-7 w-12 shrink-0 cursor-pointer items-center rounded-full border-2 border-transparent transition-colors duration-200 ease-in-out focus:outline-none ${sesiForm.acak_soal ? 'bg-indigo-600' : 'bg-slate-300'}`}
                                         >
                                             <span className={`pointer-events-none inline-block h-5 w-5 transform rounded-full bg-white shadow-lg ring-0 transition duration-200 ease-in-out ${sesiForm.acak_soal ? 'translate-x-5' : 'translate-x-0.5'}`} />
+                                        </button>
+                                    </div>
+
+                                    <div className="min-w-0 sm:col-span-2 flex items-center justify-between gap-3 rounded-2xl border border-sky-200 bg-sky-50/45 px-3.5 sm:px-4 py-3.5">
+                                        <div className="min-w-0">
+                                            <div className="flex flex-wrap items-center gap-1.5">
+                                                <p className="text-sm font-semibold text-slate-900">🔀 Acak Urutan Opsi Jawaban</p>
+                                                <span className="rounded-full bg-sky-100 px-2 py-0.5 text-[10px] font-bold text-sky-700">Per Siswa</span>
+                                            </div>
+                                            <p className="text-xs text-slate-500 mt-0.5 leading-relaxed break-words">
+                                                Urutan pilihan jawaban (Pilihan Ganda, PG Kompleks, &amp; Mencocokkan) diacak otomatis untuk tiap siswa. Nonaktifkan jika terdapat soal bertuliskan <em>&ldquo;A dan B benar&rdquo;</em> atau <em>&ldquo;Semua jawaban di atas benar&rdquo;</em>.
+                                            </p>
+                                        </div>
+                                        <button
+                                            type="button"
+                                            role="switch"
+                                            aria-label="Acak Urutan Opsi Jawaban"
+                                            aria-checked={!!sesiForm.acak_opsi}
+                                            onClick={() => setSesiForm(c => ({ ...c, acak_opsi: !c.acak_opsi }))}
+                                            className={`relative inline-flex h-7 w-12 shrink-0 cursor-pointer items-center rounded-full border-2 border-transparent transition-colors duration-200 ease-in-out focus:outline-none ${sesiForm.acak_opsi ? 'bg-sky-600' : 'bg-slate-300'}`}
+                                        >
+                                            <span className={`pointer-events-none inline-block h-5 w-5 transform rounded-full bg-white shadow-lg ring-0 transition duration-200 ease-in-out ${sesiForm.acak_opsi ? 'translate-x-5' : 'translate-x-0.5'}`} />
                                         </button>
                                     </div>
                                 </div>

@@ -109,7 +109,7 @@
 </head>
 <body>
 @php
-    $huruf = ['A', 'B', 'C', 'D', 'E', 'F', 'G', 'H'];
+    $huruf = range('A', 'Z');
     $labelJenis = [
         'pilihan_ganda' => 'Pilihan Ganda',
         'pilihan_ganda_kompleks' => 'Pilihan Ganda Kompleks',
@@ -225,12 +225,21 @@
                         @endif
 
                         @if (in_array($soal['jenis_soal'], ['pilihan_ganda', 'pilihan_ganda_kompleks', 'benar_salah']) && count($soal['opsi_jawaban']) > 0)
+                            @php $gambarOpsiMap = is_array($soal['gambar_opsi'] ?? null) ? $soal['gambar_opsi'] : []; @endphp
                             <table class="opsi">
                                 @foreach ($soal['opsi_jawaban'] as $oIdx => $opsi)
-                                    @php $benar = $withKunci && in_array(trim((string) $opsi), $kunciArr, true); @endphp
+                                    @php
+                                        $benar = $withKunci && in_array(trim((string) $opsi), $kunciArr, true);
+                                        $opsiImg = $gambarOpsiMap[$opsi] ?? null;
+                                    @endphp
                                     <tr class="{{ $benar ? 'opsi-benar' : '' }}">
                                         <td class="huruf {{ $soal['jenis_soal'] === 'pilihan_ganda_kompleks' ? 'huruf-kompleks' : '' }}">@if ($soal['jenis_soal'] === 'pilihan_ganda_kompleks')<span class="box-check {{ $benar ? 'checked' : '' }}"></span>@endif{{ $huruf[$oIdx] ?? ($oIdx + 1) }}.</td>
-                                        <td>{{ $opsi }}</td>
+                                        <td>
+                                            <div>{{ $opsi }}</div>
+                                            @if ($opsiImg && str_starts_with((string) $opsiImg, 'data:image/'))
+                                                <div style="margin-top: 4px;"><img src="{{ $opsiImg }}" alt="Gambar opsi" style="max-height: 95px; max-width: 180px; border: 1px solid #cbd5e1; border-radius: 4px; padding: 2px;"></div>
+                                            @endif
+                                        </td>
                                     </tr>
                                 @endforeach
                             </table>
@@ -238,6 +247,8 @@
                             @php
                                 $kiriList = array_values((array) ($soal['opsi_jawaban']['kiri'] ?? []));
                                 $kananList = array_values((array) ($soal['opsi_jawaban']['kanan'] ?? []));
+                                $kiriImgMap = is_array($soal['gambar_opsi']['kiri'] ?? null) ? $soal['gambar_opsi']['kiri'] : [];
+                                $kananImgMap = is_array($soal['gambar_opsi']['kanan'] ?? null) ? $soal['gambar_opsi']['kanan'] : [];
                                 $maxRows = max(count($kiriList), count($kananList));
                             @endphp
                             <table class="tbl-ringkas" style="margin-top: 6px;">
@@ -249,9 +260,29 @@
                                 </thead>
                                 <tbody>
                                     @for ($r = 0; $r < $maxRows; $r++)
+                                        @php
+                                            $kiriVal = $kiriList[$r] ?? null;
+                                            $kananVal = $kananList[$r] ?? null;
+                                            $kiriImg = $kiriVal !== null ? ($kiriImgMap[$kiriVal] ?? null) : null;
+                                            $kananImg = $kananVal !== null ? ($kananImgMap[$kananVal] ?? null) : null;
+                                        @endphp
                                         <tr>
-                                            <td>@if (isset($kiriList[$r])) <strong>{{ $r + 1 }}.</strong> {{ $kiriList[$r] }} @endif</td>
-                                            <td>@if (isset($kananList[$r])) <strong>{{ $huruf[$r] ?? ($r + 1) }}.</strong> {{ $kananList[$r] }} @endif</td>
+                                            <td>
+                                                @if ($kiriVal !== null)
+                                                    <div><strong>{{ $r + 1 }}.</strong> {{ $kiriVal }}</div>
+                                                    @if ($kiriImg && str_starts_with((string) $kiriImg, 'data:image/'))
+                                                        <div style="margin-top: 4px;"><img src="{{ $kiriImg }}" alt="Gambar kiri" style="max-height: 85px; max-width: 150px; border: 1px solid #cbd5e1; border-radius: 4px; padding: 2px;"></div>
+                                                    @endif
+                                                @endif
+                                            </td>
+                                            <td>
+                                                @if ($kananVal !== null)
+                                                    <div><strong>{{ $huruf[$r] ?? ($r + 1) }}.</strong> {{ $kananVal }}</div>
+                                                    @if ($kananImg && str_starts_with((string) $kananImg, 'data:image/'))
+                                                        <div style="margin-top: 4px;"><img src="{{ $kananImg }}" alt="Gambar kanan" style="max-height: 85px; max-width: 150px; border: 1px solid #cbd5e1; border-radius: 4px; padding: 2px;"></div>
+                                                    @endif
+                                                @endif
+                                            </td>
                                         </tr>
                                     @endfor
                                 </tbody>

@@ -1324,6 +1324,316 @@ class GuruWorkspaceTest extends TestCase
         $this->assertGreaterThanOrEqual(8, count($uniqueOrders));
     }
 
+    public function test_guru_and_admin_can_upload_keep_and_serve_option_images_in_cbt(): void
+    {
+        $adminUser = $this->makeUser('admin', 'admin_img_opt', 'Admin Gambar Opsi');
+        $guruUser = $this->makeUser('guru', 'guru_img_opt', 'Guru Gambar Opsi');
+        $siswaUser = $this->makeUser('siswa', 'siswa_img_opt', 'Siswa Gambar Opsi');
+
+        $kelas = Kelas::create([
+            'nama_kelas' => 'XI IPA Gambar',
+            'tahun_ajaran' => '2026/2027',
+            'id_guru_wali' => $guruUser->guru->id_guru,
+        ]);
+        $mapel = MataPelajaran::create([
+            'nama_mapel' => 'Fisika',
+            'tingkat' => 'XI',
+        ]);
+
+        PenugasanPembelajaran::create([
+            'id_kelas' => $kelas->id_kelas,
+            'id_mapel' => $mapel->id_mapel,
+            'id_guru' => $guruUser->guru->id_guru,
+            'tahun_ajaran' => '2026/2027',
+            'is_aktif' => true,
+        ]);
+
+        KelasSiswa::create([
+            'id_siswa' => $siswaUser->siswa->id_siswa,
+            'id_kelas' => $kelas->id_kelas,
+            'tahun_ajaran' => '2026/2027',
+            'tanggal_masuk' => now()->toDateString(),
+            'is_aktif' => true,
+        ]);
+
+        $pngBytes = base64_decode('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8/5+hHgAHggJ/PchI7wAAAABJRU5ErkJggg==');
+        $fileA = \Illuminate\Http\UploadedFile::fake()->createWithContent('opsi_a.png', $pngBytes);
+        $fileB = \Illuminate\Http\UploadedFile::fake()->createWithContent('opsi_b.png', $pngBytes);
+
+        // 1. Guru membuat soal Pilihan Ganda dengan gambar pada Opsi A
+        $guruToken = $this->loginToken('guru_img_opt');
+        app('auth')->forgetGuards();
+        $pgRes = $this->withToken($guruToken)->post('/api/guru/bank-soal', [
+            'id_mapel' => $mapel->id_mapel,
+            'isi_soal' => 'Manakah rangkaian seri?',
+            'jenis_soal' => 'pilihan_ganda',
+            'opsi_jawaban' => ['Rangkaian A', 'Rangkaian B'],
+            'kunci_jawaban' => 'Rangkaian A',
+            'topik_materi' => 'Listrik',
+            'level_kognitif' => 'C2',
+            'gambar_opsi_synced' => '1',
+            'gambar_opsi_files' => [0 => $fileA],
+        ], ['Accept' => 'application/json']);
+
+        $pgRes->assertCreated();
+        $pgId = $pgRes->json('id_soal');
+        $pgModel = \App\Models\BankSoal::findOrFail($pgId);
+        $this->assertIsArray($pgModel->gambar_opsi);
+        $this->assertStringStartsWith('data:image/png;base64,', $pgModel->gambar_opsi['Rangkaian A']);
+        $this->assertArrayNotHasKey('Rangkaian B', $pgModel->gambar_opsi);
+
+        // 2. Guru memperbarui soal PG: rename opsi "Rangkaian A" -> "Rangkaian Seri", keep gambar lama + tambah gambar B
+        app('auth')->forgetGuards();
+        $pgUpdateRes = $this->withToken($guruToken)->post("/api/guru/bank-soal/{$pgId}", [
+            '_method' => 'PATCH',
+            'id_mapel' => $mapel->id_mapel,
+            'isi_soal' => 'Manakah rangkaian seri?',
+            'jenis_soal' => 'pilihan_ganda',
+            'opsi_jawaban' => ['Rangkaian Seri', 'Rangkaian Paralel'],
+            'kunci_jawaban' => 'Rangkaian Seri',
+            'topik_materi' => 'Listrik',
+            'level_kognitif' => 'C2',
+            'gambar_opsi_synced' => '1',
+            'gambar_opsi_keep' => [0 => 'Rangkaian A'],
+            'gambar_opsi_files' => [1 => $fileB],
+        ], ['Accept' => 'application/json']);
+
+        $pgUpdateRes->assertOk();
+        $pgModel->refresh();
+        $this->assertStringStartsWith('data:image/png;base64,', $pgModel->gambar_opsi['Rangkaian Seri']);
+        $this->assertStringStartsWith('data:image/png;base64,', $pgModel->gambar_opsi['Rangkaian Paralel']);
+        $this->assertArrayNotHasKey('Rangkaian A', $pgModel->gambar_opsi);
+
+        // 3. Admin membuat soal Mencocokkan dengan gambar pada sisi kiri & kanan
+        $adminToken = $this->loginToken('admin_img_opt');
+        $kiriFile = \Illuminate\Http\UploadedFile::fake()->createWithContent('kiri.png', $pngBytes);
+        $kananFile = \Illuminate\Http\UploadedFile::fake()->createWithContent('kanan.png', $pngBytes);
+
+        app('auth')->forgetGuards();
+        $matchRes = $this->withToken($adminToken)->post('/api/admin/bank-soal', [
+            'id_mapel' => $mapel->id_mapel,
+            'isi_soal' => 'Cocokkan komponen listrik:',
+            'jenis_soal' => 'menjodohkan',
+            'opsi_jawaban' => json_encode([
+                'kiri' => ['Komponen 1', 'Komponen 2'],
+                'kanan' => ['Resistor', 'Kapasitor'],
+            ]),
+            'kunci_jawaban' => json_encode([
+                'Komponen 1' => 'Resistor',
+                'Komponen 2' => 'Kapasitor',
+            ]),
+            'topik_materi' => 'Elektronika',
+            'level_kognitif' => 'C3',
+            'gambar_opsi_synced' => '1',
+            'gambar_opsi_kiri_files' => [0 => $kiriFile],
+            'gambar_opsi_kanan_files' => [0 => $kananFile],
+        ], ['Accept' => 'application/json']);
+
+        $matchRes->assertCreated();
+        $matchModel = \App\Models\BankSoal::findOrFail($matchRes->json('id_soal'));
+        $this->assertStringStartsWith('data:image/png;base64,', $matchModel->gambar_opsi['kiri']['Komponen 1']);
+        $this->assertStringStartsWith('data:image/png;base64,', $matchModel->gambar_opsi['kanan']['Resistor']);
+
+        // 4. Siswa membuka sesi CBT berisi kedua soal -> gambar_opsi dikirim lengkap
+        $sesi = \App\Models\SesiAsesmen::create([
+            'id_kelas' => $kelas->id_kelas,
+            'id_mapel' => $mapel->id_mapel,
+            'jenis_asesmen' => 'ujian',
+            'tipe_soal' => 'CBT Gambar Opsi',
+            'waktu_mulai' => now()->subMinutes(10),
+            'waktu_selesai' => now()->addHour(),
+            'durasi_menit' => 60,
+        ]);
+        \App\Models\DetailSesiSoal::create(['id_sesi' => $sesi->id_sesi, 'id_soal' => $pgModel->id_soal, 'bobot_nilai' => 50]);
+        \App\Models\DetailSesiSoal::create(['id_sesi' => $sesi->id_sesi, 'id_soal' => $matchModel->id_soal, 'bobot_nilai' => 50]);
+
+        $siswaToken = $this->loginToken('siswa_img_opt');
+        app('auth')->forgetGuards();
+        $cbtRes = $this->withToken($siswaToken)->getJson("/api/siswa/cbt/{$sesi->id_sesi}");
+        $cbtRes->assertOk();
+
+        $soalItems = collect($cbtRes->json('soal'));
+        $pgItem = $soalItems->firstWhere('jenis_soal', 'pilihan_ganda');
+        $matchItem = $soalItems->firstWhere('jenis_soal', 'menjodohkan');
+
+        $this->assertStringStartsWith('data:image/png;base64,', $pgItem['gambar_opsi']['Rangkaian Seri']);
+        $this->assertStringStartsWith('data:image/png;base64,', $matchItem['gambar_opsi']['kiri']['Komponen 1']);
+        $this->assertStringStartsWith('data:image/png;base64,', $matchItem['gambar_opsi']['kanan']['Resistor']);
+
+        // 5. Bulk import Excel (Guru & Admin) mendukung gambar_opsi untuk PG, PG Kompleks, & Mencocokkan
+        $sampleDataUri = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8/5+hHgAHggJ/PchI7wAAAABJRU5ErkJggg==';
+        app('auth')->forgetGuards();
+        $bulkGuruRes = $this->withToken($guruToken)->postJson('/api/guru/bank-soal/bulk', [
+            'id_mapel' => $mapel->id_mapel,
+            'soal' => [
+                [
+                    'isi_soal' => 'Bulk PG dengan gambar opsi',
+                    'jenis_soal' => 'pilihan_ganda',
+                    'opsi_jawaban' => ['Opsi A', 'Opsi B'],
+                    'gambar_opsi' => ['Opsi A' => $sampleDataUri, 'Opsi B' => $sampleDataUri],
+                    'kunci_jawaban' => 'Opsi B',
+                    'topik_materi' => 'Optik',
+                    'level_kognitif' => 'C2',
+                ],
+                [
+                    'isi_soal' => 'Bulk Mencocokkan dengan gambar kiri & kanan',
+                    'jenis_soal' => 'menjodohkan',
+                    'opsi_jawaban' => [
+                        'kiri' => ['Lensa 1', 'Lensa 2'],
+                        'kanan' => ['Cembung', 'Cekung'],
+                    ],
+                    'gambar_opsi' => [
+                        'kiri' => ['Lensa 1' => $sampleDataUri],
+                        'kanan' => ['Cembung' => $sampleDataUri],
+                    ],
+                    'kunci_jawaban' => json_encode(['Lensa 1' => 'Cembung', 'Lensa 2' => 'Cekung']),
+                    'topik_materi' => 'Optik',
+                    'level_kognitif' => 'C3',
+                ],
+            ],
+        ]);
+        $bulkGuruRes->assertCreated();
+        $insertedGuru = $bulkGuruRes->json('data');
+        $this->assertSame($sampleDataUri, $insertedGuru[0]['gambar_opsi']['Opsi A']);
+        $this->assertSame($sampleDataUri, $insertedGuru[1]['gambar_opsi']['kiri']['Lensa 1']);
+        $this->assertSame($sampleDataUri, $insertedGuru[1]['gambar_opsi']['kanan']['Cembung']);
+
+        // 6. Bulk import Admin menolak format gambar_opsi tidak valid (422)
+        app('auth')->forgetGuards();
+        $invalidAdminBulk = $this->withToken($adminToken)->postJson('/api/admin/bank-soal/bulk', [
+            'id_mapel' => $mapel->id_mapel,
+            'soal' => [
+                [
+                    'isi_soal' => 'Bulk format salah',
+                    'jenis_soal' => 'pilihan_ganda',
+                    'opsi_jawaban' => ['Opsi A', 'Opsi B'],
+                    'gambar_opsi' => ['Opsi A' => 'data:application/pdf;base64,AAAA'],
+                    'kunci_jawaban' => 'Opsi A',
+                    'topik_materi' => 'Optik',
+                    'level_kognitif' => 'C1',
+                ],
+            ],
+        ]);
+        $invalidAdminBulk->assertStatus(422);
+    }
+
+    public function test_acak_opsi_shuffles_options_deterministically_per_student_and_preserves_grading_and_review(): void
+    {
+        \Illuminate\Support\Facades\Queue::fake();
+
+        $guruUser = $this->makeUser('guru', 'guru_acak_opsi', 'Guru Acak Opsi');
+        $siswa1 = $this->makeUser('siswa', 'siswa_acak_opsi_1', 'Siswa Opsi 1', ['nisn' => '1000000091']);
+        $siswa2 = $this->makeUser('siswa', 'siswa_acak_opsi_2', 'Siswa Opsi 2', ['nisn' => '1000000092']);
+
+        $kelas = Kelas::create([
+            'nama_kelas' => 'XI IPA Acak Opsi',
+            'tahun_ajaran' => '2026/2027',
+            'id_guru_wali' => $guruUser->guru->id_guru,
+        ]);
+        $mapel = MataPelajaran::create([
+            'nama_mapel' => 'Biologi',
+            'tingkat' => 'XI',
+        ]);
+
+        PenugasanPembelajaran::create([
+            'id_kelas' => $kelas->id_kelas,
+            'id_mapel' => $mapel->id_mapel,
+            'id_guru' => $guruUser->guru->id_guru,
+            'tahun_ajaran' => '2026/2027',
+            'is_aktif' => true,
+        ]);
+
+        foreach ([$siswa1, $siswa2] as $s) {
+            KelasSiswa::create([
+                'id_siswa' => $s->siswa->id_siswa,
+                'id_kelas' => $kelas->id_kelas,
+                'tahun_ajaran' => '2026/2027',
+                'tanggal_masuk' => now()->toDateString(),
+                'is_aktif' => true,
+            ]);
+        }
+
+        $masterOptions = ['Mitokondria', 'Ribosom', 'Lisosom', 'Badan Golgi', 'Kloroplas'];
+        $soal = \App\Models\BankSoal::create([
+            'created_by' => $guruUser->id_pengguna,
+            'id_mapel' => $mapel->id_mapel,
+            'isi_soal' => 'Organel penghasil energi ATP adalah?',
+            'jenis_soal' => 'pilihan_ganda',
+            'opsi_jawaban' => $masterOptions,
+            'kunci_jawaban' => 'Mitokondria',
+            'topik_materi' => 'Sel',
+            'level_kognitif' => 'C1',
+        ]);
+
+        // 1. Guru membuat jadwal CBT via API dengan acak_opsi = true
+        $guruToken = $this->loginToken('guru_acak_opsi');
+        app('auth')->forgetGuards();
+        $createRes = $this->withToken($guruToken)->postJson('/api/guru/sesi-asesmen', [
+            'id_kelas' => $kelas->id_kelas,
+            'id_mapel' => $mapel->id_mapel,
+            'tipe_soal' => 'UH Sel Acak Opsi',
+            'jenis_asesmen' => 'ujian',
+            'waktu_mulai' => now()->subMinutes(5)->toDateTimeString(),
+            'waktu_selesai' => now()->addHour()->toDateTimeString(),
+            'durasi_menit' => 45,
+            'acak_soal' => false,
+            'acak_opsi' => true,
+            'tampilkan_kunci' => true,
+            'soal' => [
+                ['id_soal' => $soal->id_soal, 'bobot_nilai' => 100],
+            ],
+        ]);
+        $createRes->assertCreated();
+        $sesiId = $createRes->json('id_sesi');
+        $sesi = \App\Models\SesiAsesmen::with('detailSesiSoal.bankSoal')->findOrFail($sesiId);
+        $this->assertTrue($sesi->acak_opsi);
+        $idDetail = (int) $sesi->detailSesiSoal->first()->id_detail;
+
+        // 2. Variasi merata across 12 siswa (tidak semua urutan sama)
+        $uniqueOptionOrders = [];
+        for ($studentId = 1; $studentId <= 12; $studentId++) {
+            $resolvedOpts = $sesi->resolveOpsiForSiswa($soal, $idDetail, $studentId, 0);
+            $this->assertEqualsCanonicalizing($masterOptions, $resolvedOpts);
+            $uniqueOptionOrders[implode('|', $resolvedOpts)] = true;
+        }
+        $this->assertGreaterThanOrEqual(6, count($uniqueOptionOrders));
+
+        // 3. Jika acak_opsi dimatikan, urutan kembali persis urutan master
+        $sesiUnshuffled = clone $sesi;
+        $sesiUnshuffled->acak_opsi = false;
+        $this->assertSame($masterOptions, $sesiUnshuffled->resolveOpsiForSiswa($soal, $idDetail, 1, 0));
+
+        // 4. Siswa 1 membuka CBT 2 kali (refresh) -> urutan opsi deterministik sama persis
+        $siswa1Token = $this->loginToken('siswa_acak_opsi_1');
+        $examUrl = "/api/siswa/cbt/{$sesiId}?token=" . urlencode((string) $sesi->token);
+        app('auth')->forgetGuards();
+        $cbtFirst = $this->withToken($siswa1Token)->getJson($examUrl)->assertOk();
+        $cbtFirst->assertJsonPath('sesi.acak_opsi', true);
+        $seenOptions = $cbtFirst->json('soal.0.opsi_jawaban');
+
+        app('auth')->forgetGuards();
+        $cbtReload = $this->withToken($siswa1Token)->getJson($examUrl)->assertOk();
+        $this->assertSame($seenOptions, $cbtReload->json('soal.0.opsi_jawaban'));
+
+        // 5. Siswa 1 memilih jawaban benar ("Mitokondria") walaupun urutannya teracak -> skor tetap 100 & urutan di hasil/review tetap konsisten
+        app('auth')->forgetGuards();
+        $submitRes = $this->withToken($siswa1Token)->postJson("/api/siswa/cbt/{$sesiId}/submit", [
+            'jawaban' => [
+                ['id_detail' => $idDetail, 'teks_jawaban' => 'Mitokondria'],
+            ],
+        ])->assertOk();
+
+        $submitRes->assertJsonPath('jumlah_benar', 1);
+        $this->assertEquals(100.0, (float) $submitRes->json('total_skor'));
+        $this->assertSame($seenOptions, $submitRes->json('detail_hasil.0.opsi_jawaban'));
+        $submitRes->assertJsonPath('sesi.acak_opsi', true);
+
+        app('auth')->forgetGuards();
+        $reviewRes = $this->withToken($siswa1Token)->getJson("/api/siswa/cbt/{$sesiId}/review")->assertOk();
+        $reviewRes->assertJsonPath('sesi.acak_opsi', true);
+        $this->assertSame($seenOptions, $reviewRes->json('riwayat_percobaan.0.data_jawaban.0.opsi_jawaban'));
+    }
+
     protected function loginToken(string $username): string
     {
         return $this->postJson('/api/auth/login', [

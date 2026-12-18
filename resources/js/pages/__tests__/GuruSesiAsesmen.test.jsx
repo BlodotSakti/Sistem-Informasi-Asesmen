@@ -173,6 +173,16 @@ describe('Guru Bank Soal & Jadwal CBT Pages', () => {
             expect(screen.getByText('Soal Anda')).toBeInTheDocument();
             expect(screen.getByText('Soal Admin')).toBeInTheDocument();
         });
+
+        // Toggle Acak Urutan Nomor Soal & Acak Urutan Opsi Jawaban tersedia terpisah dan berfungsi
+        const acakSoalSwitch = screen.getByRole('switch', { name: /Acak Urutan Nomor Soal/i });
+        const acakOpsiSwitch = screen.getByRole('switch', { name: /Acak Urutan Opsi Jawaban/i });
+        expect(acakSoalSwitch).toHaveAttribute('aria-checked', 'false');
+        expect(acakOpsiSwitch).toHaveAttribute('aria-checked', 'false');
+
+        await userEvent.click(acakOpsiSwitch);
+        expect(acakOpsiSwitch).toHaveAttribute('aria-checked', 'true');
+        expect(acakSoalSwitch).toHaveAttribute('aria-checked', 'false');
     });
 
     it('shows full actions for managed jadwal CBT and read-only badge for Wali Kelas session', () => {

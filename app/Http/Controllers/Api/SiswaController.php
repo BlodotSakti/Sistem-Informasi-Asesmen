@@ -627,33 +627,14 @@ class SiswaController extends Controller
         $resolved = $sesi->resolveSoalForSiswa($siswa->id_siswa, $attemptCount);
         $studentDetails = $resolved['details'];
 
-        $soal = $studentDetails->map(function ($detail) use ($id_sesi, $siswa, $attemptCount) {
+        $soal = $studentDetails->map(function ($detail) use ($sesi, $siswa, $attemptCount) {
             $bankSoal = $detail->bankSoal;
-            $opsiJawaban = $bankSoal->opsi_jawaban;
-
-            if ($bankSoal->jenis_soal === 'benar_salah') {
-                $opsiJawaban = ['Benar', 'Salah'];
-            } elseif ($bankSoal->jenis_soal === 'menjodohkan' && is_array($opsiJawaban)) {
-                $kiri = array_values((array) ($opsiJawaban['kiri'] ?? []));
-                $kanan = array_values((array) ($opsiJawaban['kanan'] ?? []));
-
-                // Acak urutan pilihan kanan secara deterministik per siswa & percobaan dengan SHA-256
-                // agar tidak 1-1 dengan urutan kiri dan tidak mengotori state global mt_srand().
-                if (count($kanan) > 1) {
-                    $kanan = collect($kanan)
-                        ->values()
-                        ->sortBy(function ($item, $idx) use ($id_sesi, $siswa, $attemptCount, $detail) {
-                            return hash('sha256', "menjodohkan:{$id_sesi}:{$siswa->id_siswa}:{$attemptCount}:{$detail->id_detail}:{$idx}:{$item}");
-                        }, SORT_STRING)
-                        ->values()
-                        ->all();
-                }
-
-                $opsiJawaban = [
-                    'kiri' => $kiri,
-                    'kanan' => $kanan,
-                ];
-            }
+            $opsiJawaban = $sesi->resolveOpsiForSiswa(
+                $bankSoal,
+                (int) $detail->id_detail,
+                (int) $siswa->id_siswa,
+                (int) $attemptCount
+            );
 
             return [
                 'id_detail' => $detail->id_detail,
@@ -665,6 +646,7 @@ class SiswaController extends Controller
                 'audio_soal_url' => $bankSoal->audio_soal_url,
                 'batas_putar_audio' => $bankSoal->batas_putar_audio,
                 'opsi_jawaban' => $opsiJawaban,
+                'gambar_opsi' => $bankSoal->gambar_opsi,
                 'bobot_nilai' => $detail->bobot_nilai,
             ];
         })->values();
@@ -733,6 +715,7 @@ class SiswaController extends Controller
                 'paket_aktif' => $resolved['paket_aktif'],
                 'distribusi_paket' => (bool) $sesi->distribusi_paket,
                 'acak_soal' => (bool) $sesi->acak_soal,
+                'acak_opsi' => (bool) $sesi->acak_opsi,
             ],
             'soal' => $soal,
             'jawaban_tersimpan' => $jawaban->values()->map(function ($item) {
@@ -966,7 +949,11 @@ class SiswaController extends Controller
             }
         }
 
-        DB::transaction(function () use ($jawabanByDetail, $siswa, $details, &$totalSkor, &$resultPerSoal, $essayGrades) {
+        $lastAttempt = (int) (PercobaanCbt::where('id_siswa', $siswa->id_siswa)
+            ->where('id_sesi', $id_sesi)
+            ->max('percobaan_ke') ?? 0);
+
+        DB::transaction(function () use ($jawabanByDetail, $sesi, $siswa, $details, $lastAttempt, &$totalSkor, &$resultPerSoal, $essayGrades) {
             // SAFE RETAKE LOGIC: Hapus semua jawaban lama untuk sesi ini
             // Agar pertanyaan yang tadinya dijawab lalu sekarang dikosongkan benar-benar terhapus
             JawabanSiswa::where('id_siswa', $siswa->id_siswa)
@@ -1024,7 +1011,12 @@ class SiswaController extends Controller
                     'audio_soal' => str_starts_with((string)$bankSoal->audio_soal, 'data:') ? null : $bankSoal->audio_soal,
                     'batas_putar_audio' => $bankSoal->batas_putar_audio,
                     'jenis_soal' => $bankSoal->jenis_soal,
-                    'opsi_jawaban' => $bankSoal->opsi_jawaban,
+                    'opsi_jawaban' => $sesi->resolveOpsiForSiswa(
+                        $bankSoal,
+                        (int) $detail->id_detail,
+                        (int) $siswa->id_siswa,
+                        $lastAttempt
+                    ),
                     'jawaban_siswa' => $teksJawaban,
                     'kunci_jawaban' => $bankSoal->kunci_jawaban,
                     'is_correct' => $isCorrect,
@@ -1038,9 +1030,6 @@ class SiswaController extends Controller
         $jumlahSalah = count($resultPerSoal) - $jumlahBenar;
 
         // --- Catat Riwayat Percobaan CBT (Multi-attempt Tracking) ---
-        $lastAttempt = PercobaanCbt::where('id_siswa', $siswa->id_siswa)
-            ->where('id_sesi', $id_sesi)
-            ->max('percobaan_ke') ?? 0;
         $percobaanKe = $lastAttempt + 1;
 
         $newPercobaan = PercobaanCbt::create([
@@ -1103,6 +1092,7 @@ class SiswaController extends Controller
             return array_merge($item, [
                 'gambar_soal' => $item['gambar_soal'] ?? $bs?->gambar_soal,
                 'gambar_soal_url' => $item['gambar_soal_url'] ?? $bs?->gambar_soal_url,
+                'gambar_opsi' => $item['gambar_opsi'] ?? $bs?->gambar_opsi,
                 'audio_soal' => $item['audio_soal'] ?? $bs?->audio_soal,
                 'audio_soal_url' => $item['audio_soal_url'] ?? $bs?->audio_soal_url,
                 'batas_putar_audio' => $item['batas_putar_audio'] ?? $bs?->batas_putar_audio,
@@ -1122,6 +1112,7 @@ class SiswaController extends Controller
             'percobaan_tertinggi' => $highestAttempt ? $highestAttempt->percobaan_ke : $percobaanKe,
             'sesi' => [
                 'tampilkan_kunci' => $sesi->tampilkan_kunci,
+                'acak_opsi' => (bool) $sesi->acak_opsi,
             ],
             'mata_pelajaran' => $sesi->mataPelajaran?->nama_mapel,
             'jenis_asesmen' => $sesi->jenis_asesmen,
@@ -1481,7 +1472,7 @@ class SiswaController extends Controller
 
         $attemptedDetailsMap = $attemptedDetails->keyBy('id_detail');
 
-        $soalReview = $attemptedDetails->map(function ($detail) use ($jawaban, &$totalSkor, &$totalBobot) {
+        $soalReview = $attemptedDetails->map(function ($detail) use ($sesi, $siswa, $jawaban, &$totalSkor, &$totalBobot) {
             $bankSoal = $detail->bankSoal;
             $answer = $jawaban->get($detail->id_detail);
             $totalBobot += $detail->bobot_nilai;
@@ -1499,7 +1490,8 @@ class SiswaController extends Controller
                 'batas_putar_audio' => $bankSoal->batas_putar_audio,
                 'jenis_soal' => $bankSoal->jenis_soal,
                 'taksonomi_bloom' => $bankSoal->taksonomi_bloom ?? $bankSoal->level_kognitif,
-                'opsi_jawaban' => $bankSoal->opsi_jawaban,
+                'opsi_jawaban' => $sesi->resolveOpsiForSiswa($bankSoal, (int) $detail->id_detail, (int) $siswa->id_siswa, 0),
+                'gambar_opsi' => $bankSoal->gambar_opsi,
                 'kunci_jawaban' => $bankSoal->kunci_jawaban,
                 'bobot_nilai' => $detail->bobot_nilai,
                 'jawaban_siswa' => $answer?->teks_jawaban,
@@ -1547,6 +1539,7 @@ class SiswaController extends Controller
                 return array_merge($dj, [
                     'gambar_soal' => $dj['gambar_soal'] ?? $bs?->gambar_soal,
                     'gambar_soal_url' => $dj['gambar_soal_url'] ?? $bs?->gambar_soal_url,
+                    'gambar_opsi' => $dj['gambar_opsi'] ?? $bs?->gambar_opsi,
                     'audio_soal' => $dj['audio_soal'] ?? $bs?->audio_soal,
                     'audio_soal_url' => $dj['audio_soal_url'] ?? $bs?->audio_soal_url,
                     'batas_putar_audio' => $dj['batas_putar_audio'] ?? $bs?->batas_putar_audio,
@@ -1579,6 +1572,7 @@ class SiswaController extends Controller
                 'boleh_ulang' => (bool) $sesi->boleh_ulang,
                 'maks_percobaan' => $sesi->boleh_ulang ? $sesi->maks_percobaan : null,
                 'tampilkan_kunci' => $sesi->tampilkan_kunci,
+                'acak_opsi' => (bool) $sesi->acak_opsi,
             ],
             'total_skor' => round($totalSkor, 2),
             'total_bobot' => round($totalBobot, 2),

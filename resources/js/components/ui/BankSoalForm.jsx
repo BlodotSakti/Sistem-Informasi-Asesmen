@@ -1,6 +1,6 @@
 import React, { useState, useRef, useEffect, useMemo } from 'react';
 import ImageLightboxModal from './ImageLightboxModal';
-import { BenarSalahEditor, MenjodohkanEditor } from './SoalJenisEditor';
+import { BenarSalahEditor, MenjodohkanEditor, PilihanGandaOpsiEditor } from './SoalJenisEditor';
 import FormSelect from './FormSelect';
 import {
     JENIS_SOAL_OPTIONS,
@@ -23,7 +23,8 @@ export default function BankSoalForm({
 }) {
     const imageInputRef = useRef(null);
     const audioInputRef = useRef(null);
-    const [zoomedImageUrl, setZoomedImageUrl] = useState(null);
+    const [zoomedImage, setZoomedImage] = useState(null);
+    const openZoomImage = (url, caption = '') => setZoomedImage(url ? { url, caption } : null);
 
     const mapelSelectOptions = useMemo(
         () =>
@@ -284,7 +285,7 @@ export default function BankSoalForm({
                                     <img
                                         src={bankForm.gambar_soal_url}
                                         alt="Preview Gambar Soal"
-                                        onClick={() => setZoomedImageUrl(bankForm.gambar_soal_url)}
+                                        onClick={() => openZoomImage(bankForm.gambar_soal_url, bankForm.gambar_soal?.name || 'Gambar Soal')}
                                         title="Klik untuk memperbesar gambar"
                                         className="max-h-44 sm:max-h-52 w-auto max-w-full cursor-zoom-in rounded-xl object-contain transition hover:opacity-95"
                                     />
@@ -296,7 +297,7 @@ export default function BankSoalForm({
                                         )}
                                         <button
                                             type="button"
-                                            onClick={() => setZoomedImageUrl(bankForm.gambar_soal_url)}
+                                            onClick={() => openZoomImage(bankForm.gambar_soal_url, bankForm.gambar_soal?.name || 'Gambar Soal')}
                                             className="text-primary hover:underline font-medium"
                                         >
                                             🔍 Klik untuk perbesar
@@ -406,43 +407,20 @@ export default function BankSoalForm({
                 </div>
 
                 {bankForm.jenis_soal === 'pilihan_ganda' || bankForm.jenis_soal === 'pilihan_ganda_kompleks' ? (
-                    <div className="min-w-0 md:col-span-2 space-y-3">
-                        {bankForm.opsi_jawaban.map((opsi, idx) => (
-                            <label key={idx} className="flex min-w-0 flex-col space-y-2 text-sm font-medium text-slate-700">
-                                <div className="flex items-center justify-between">
-                                    <span>Opsi {String.fromCharCode(65 + idx)}</span>
-                                    {bankForm.opsi_jawaban.length > 2 && (
-                                        <button 
-                                            type="button" 
-                                            onClick={() => {
-                                                const newOpsi = [...bankForm.opsi_jawaban];
-                                                newOpsi.splice(idx, 1);
-                                                setBankForm(curr => ({ ...curr, opsi_jawaban: newOpsi }));
-                                            }}
-                                            className="text-error hover:text-rose-700 text-xs"
-                                        >
-                                            Hapus
-                                        </button>
-                                    )}
-                                </div>
-                                <input 
-                                    value={opsi} 
-                                    onChange={(event) => {
-                                        const newOpsi = [...bankForm.opsi_jawaban];
-                                        newOpsi[idx] = event.target.value;
-                                        setBankForm(curr => ({ ...curr, opsi_jawaban: newOpsi }));
-                                    }} 
-                                    className="w-full min-w-0 rounded-2xl border border-slate-300 bg-white px-4 py-3 outline-none transition focus:border-slate-900" 
-                                />
-                            </label>
-                        ))}
-                        <button 
-                            type="button" 
-                            onClick={() => setBankForm(curr => ({ ...curr, opsi_jawaban: [...curr.opsi_jawaban, ''] }))}
-                            className="mt-2 text-sm text-primary font-semibold hover:text-primary/85"
-                        >
-                            + Tambah Opsi Jawaban
-                        </button>
+                    <div className="min-w-0 md:col-span-2">
+                        <PilihanGandaOpsiEditor
+                            jenisSoal={bankForm.jenis_soal}
+                            opsiJawaban={bankForm.opsi_jawaban || []}
+                            gambarOpsi={bankForm.gambar_opsi || []}
+                            kunciJawaban={bankForm.kunci_jawaban || ''}
+                            kunciKompleks={bankForm.kunci_jawaban_kompleks || []}
+                            onChangeOpsi={(nextOpsi) => setBankForm((curr) => ({ ...curr, opsi_jawaban: nextOpsi }))}
+                            onChangeGambarOpsi={(nextImgs) => setBankForm((curr) => ({ ...curr, gambar_opsi: nextImgs }))}
+                            onChangeKunci={(nextKunci) => setBankForm((curr) => ({ ...curr, kunci_jawaban: nextKunci }))}
+                            onChangeKunciKompleks={(nextKompleks) => setBankForm((curr) => ({ ...curr, kunci_jawaban_kompleks: nextKompleks }))}
+                            onPreviewImage={openZoomImage}
+                            onWarning={onWarning}
+                        />
                     </div>
                 ) : null}
 
@@ -453,6 +431,8 @@ export default function BankSoalForm({
                             distractors={bankForm.pengecoh_menjodohkan || []}
                             onChangePairs={(nextPairs) => setBankForm((current) => ({ ...current, pasangan_menjodohkan: nextPairs }))}
                             onChangeDistractors={(nextDist) => setBankForm((current) => ({ ...current, pengecoh_menjodohkan: nextDist }))}
+                            onPreviewImage={openZoomImage}
+                            onWarning={onWarning}
                         />
                     </div>
                 ) : bankForm.jenis_soal === 'benar_salah' ? (
@@ -571,10 +551,10 @@ export default function BankSoalForm({
         </form>
 
         <ImageLightboxModal
-            imageUrl={zoomedImageUrl}
-            alt="Pratinjau Gambar Diperbesar"
-            caption={bankForm.gambar_soal?.name || ''}
-            onClose={() => setZoomedImageUrl(null)}
+            imageUrl={zoomedImage?.url || null}
+            alt={zoomedImage?.caption || 'Pratinjau Gambar Diperbesar'}
+            caption={zoomedImage?.caption || ''}
+            onClose={() => setZoomedImage(null)}
         />
         </>
     );

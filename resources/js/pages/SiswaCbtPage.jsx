@@ -5,7 +5,14 @@ import CbtAudioPlayer from '../components/ui/CbtAudioPlayer';
 import FormSelect from '../components/ui/FormSelect';
 import { MenjodohkanReviewList } from '../components/ui/SoalJenisEditor';
 import { getMediaUrl } from '../lib/api';
-import { formatJenisSoalLabel, parseMenjodohkanOpsi, parseMenjodohkanMap } from '../lib/soalHelpers';
+import {
+    formatJenisSoalLabel,
+    parseMenjodohkanOpsi,
+    parseMenjodohkanMap,
+    getPgOptionImage,
+    getMenjodohkanOptionImage,
+    shouldHidePgOptionText,
+} from '../lib/soalHelpers';
 
 function apiBase(path) {
     return `${window.location.origin}${path}`;
@@ -53,6 +60,12 @@ export default function SiswaCbtPage({ session, onLogout, idSesi }) {
     const [checkingUnlock, setCheckingUnlock] = useState(false);
     const [lockdownMessage, setLockdownMessage] = useState(null);
     const [zoomedImageUrl, setZoomedImageUrl] = useState(null);
+    const [zoomedImageCaption, setZoomedImageCaption] = useState('');
+
+    const openZoomModal = (url, caption = '') => {
+        setZoomedImageUrl(url || null);
+        setZoomedImageCaption(caption || '');
+    };
 
     const warningTimerRef = useRef(null);
 
@@ -570,8 +583,12 @@ export default function SiswaCbtPage({ session, onLogout, idSesi }) {
     const renderZoomModal = () => (
         <ImageLightboxModal
             imageUrl={zoomedImageUrl}
-            alt="Pratinjau Gambar Soal Diperbesar"
-            onClose={() => setZoomedImageUrl(null)}
+            alt={zoomedImageCaption || 'Pratinjau Gambar Soal Diperbesar'}
+            caption={zoomedImageCaption}
+            onClose={() => {
+                setZoomedImageUrl(null);
+                setZoomedImageCaption('');
+            }}
         />
     );
 
@@ -622,6 +639,7 @@ export default function SiswaCbtPage({ session, onLogout, idSesi }) {
                                 ...rawItem,
                                 gambar_soal: rawItem.gambar_soal ?? soalFromExam.gambar_soal,
                                 gambar_soal_url: rawItem.gambar_soal_url ?? soalFromExam.gambar_soal_url,
+                                gambar_opsi: rawItem.gambar_opsi ?? soalFromExam.gambar_opsi,
                                 audio_soal: rawItem.audio_soal ?? soalFromExam.audio_soal,
                                 audio_soal_url: rawItem.audio_soal_url ?? soalFromExam.audio_soal_url,
                                 batas_putar_audio: rawItem.batas_putar_audio ?? soalFromExam.batas_putar_audio,
@@ -675,6 +693,8 @@ export default function SiswaCbtPage({ session, onLogout, idSesi }) {
                                         opsiJawaban={item.opsi_jawaban}
                                         jawabanSiswa={item.jawaban_siswa}
                                         kunciJawaban={item.kunci_jawaban}
+                                        gambarOpsi={item.gambar_opsi}
+                                        onZoomImage={(url, caption) => openZoomModal(url, caption)}
                                         showKunci={resultData.sesi?.tampilkan_kunci !== false}
                                     />
                                 ) : Array.isArray(item.opsi_jawaban) && item.opsi_jawaban.length > 0 && (
@@ -687,6 +707,12 @@ export default function SiswaCbtPage({ session, onLogout, idSesi }) {
 
                                             const isCorrectOption = kunciArr.includes(opsi);
                                             const isChosenOption = jawabanArr.includes(opsi);
+                                            const optImgRaw = getPgOptionImage(item.gambar_opsi, opsi);
+                                            const optImgSrc = optImgRaw ? getMediaUrl(optImgRaw) : null;
+                                            const letter = String.fromCharCode(65 + oIdx);
+                                            const isResultAcakOpsi = Boolean(resultData.sesi?.acak_opsi ?? sesiData?.acak_opsi);
+                                            const hideOptionText = shouldHidePgOptionText(opsi, Boolean(optImgSrc), isResultAcakOpsi);
+                                            const zoomCaption = hideOptionText ? `Opsi ${letter}` : `Opsi ${letter} — ${opsi}`;
 
                                             let style = 'border-border bg-white text-slate-600';
                                             let label = '';
@@ -715,12 +741,37 @@ export default function SiswaCbtPage({ session, onLogout, idSesi }) {
                                             }
 
                                             return (
-                                                <div key={oIdx} className={`rounded-xl border px-4 py-3 text-sm flex items-center justify-between transition-all ${style}`}>
-                                                    <div className="flex items-center gap-3">
-                                                        <span className={`text-lg font-bold ${icon === '○' ? 'text-slate-300' : ''}`}>{icon}</span>
-                                                        <span className="font-medium">{opsi}</span>
+                                                <div key={oIdx} className={`rounded-xl border px-3.5 sm:px-4 py-3 text-sm flex flex-col gap-2 transition-all ${style}`}>
+                                                    <div className="flex flex-wrap items-center justify-between gap-2">
+                                                        <div className="flex items-center gap-2.5 min-w-0">
+                                                            <span className={`text-lg font-bold shrink-0 ${icon === '○' ? 'text-slate-300' : ''}`}>{icon}</span>
+                                                            <span className="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-lg border border-current/20 bg-white/70 text-xs font-bold">
+                                                                {letter}
+                                                            </span>
+                                                            {!hideOptionText && (
+                                                                <span className="font-medium break-words">{opsi}</span>
+                                                            )}
+                                                        </div>
+                                                        {label && <span className="text-[11px] sm:text-xs font-bold uppercase tracking-wider opacity-80">{label}</span>}
                                                     </div>
-                                                    {label && <span className="text-xs font-bold uppercase tracking-wider opacity-80">{label}</span>}
+                                                    {optImgSrc && (
+                                                        <div className="pl-7 inline-flex flex-wrap items-center gap-2">
+                                                            <img
+                                                                src={optImgSrc}
+                                                                alt={hideOptionText ? `Gambar Opsi ${letter}` : `Gambar opsi ${opsi}`}
+                                                                onClick={() => openZoomModal(optImgSrc, zoomCaption)}
+                                                                title="Klik untuk memperbesar gambar"
+                                                                className="max-h-28 sm:max-h-32 max-w-full cursor-zoom-in rounded-lg border border-slate-200 bg-white object-contain p-1 shadow-2xs transition hover:opacity-95"
+                                                            />
+                                                            <button
+                                                                type="button"
+                                                                onClick={() => openZoomModal(optImgSrc, zoomCaption)}
+                                                                className="rounded-lg border border-primary/25 bg-white px-2.5 py-1 text-xs font-semibold text-primary hover:bg-primary/5"
+                                                            >
+                                                                🔍 Perbesar
+                                                            </button>
+                                                        </div>
+                                                    )}
                                                 </div>
                                             );
                                         })}
@@ -1201,6 +1252,7 @@ export default function SiswaCbtPage({ session, onLogout, idSesi }) {
                                     const { kiri, kanan } = parseMenjodohkanOpsi(activeSoal.opsi_jawaban);
                                     const currentPairs = parseMenjodohkanMap(jawaban[activeSoal.id_detail]);
                                     const matchedCount = kiri.filter((k) => Boolean(currentPairs[k])).length;
+                                    const hasRightImages = kanan.some((r) => Boolean(getMenjodohkanOptionImage(activeSoal.gambar_opsi, 'kanan', r)));
 
                                     return (
                                         <div className="space-y-4">
@@ -1215,18 +1267,82 @@ export default function SiswaCbtPage({ session, onLogout, idSesi }) {
                                                 </span>
                                             </div>
 
+                                            {hasRightImages && (
+                                                <div className="rounded-2xl border border-slate-200/90 bg-slate-50/70 p-3.5 sm:p-4 space-y-2.5">
+                                                    <div className="flex flex-wrap items-center justify-between gap-1">
+                                                        <p className="text-xs font-bold uppercase tracking-wider text-slate-600">
+                                                            🖼️ Daftar Pilihan Kanan (Klik Gambar untuk Perbesar)
+                                                        </p>
+                                                    </div>
+                                                    <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-2.5">
+                                                        {kanan.map((rightItem, rIdx) => {
+                                                            const letter = String.fromCharCode(65 + rIdx);
+                                                            const rawImg = getMenjodohkanOptionImage(activeSoal.gambar_opsi, 'kanan', rightItem);
+                                                            const imgUrl = rawImg ? getMediaUrl(rawImg) : null;
+                                                            return (
+                                                                <div
+                                                                    key={rIdx}
+                                                                    className="flex flex-col rounded-xl border border-slate-200 bg-white p-2 shadow-2xs"
+                                                                >
+                                                                    <div className="flex items-center gap-1.5 mb-1.5">
+                                                                        <span className="flex h-5 w-5 shrink-0 items-center justify-center rounded-md bg-primary/10 text-[11px] font-bold text-primary">
+                                                                            {letter}
+                                                                        </span>
+                                                                        <span className="text-xs font-semibold text-slate-700 break-words leading-snug line-clamp-2">
+                                                                            {rightItem}
+                                                                        </span>
+                                                                    </div>
+                                                                    {imgUrl ? (
+                                                                        <div className="mt-auto space-y-1">
+                                                                            <img
+                                                                                src={imgUrl}
+                                                                                alt={`Pilihan ${letter}: ${rightItem}`}
+                                                                                onDragStart={(e) => e.preventDefault()}
+                                                                                onClick={() => openZoomModal(imgUrl, `Pilihan ${letter} — ${rightItem}`)}
+                                                                                title="Klik untuk memperbesar gambar"
+                                                                                className="h-24 sm:h-28 w-full cursor-zoom-in rounded-lg border border-slate-100 bg-slate-50 object-contain p-1 transition hover:opacity-90"
+                                                                            />
+                                                                            <button
+                                                                                type="button"
+                                                                                onClick={() => openZoomModal(imgUrl, `Pilihan ${letter} — ${rightItem}`)}
+                                                                                className="w-full rounded-md bg-primary/5 py-1 text-[10px] font-semibold text-primary hover:bg-primary/10 transition"
+                                                                            >
+                                                                                🔍 Perbesar
+                                                                            </button>
+                                                                        </div>
+                                                                    ) : (
+                                                                        <div className="mt-auto rounded-lg bg-slate-50 px-2 py-3 text-center text-[11px] text-slate-400">
+                                                                            Hanya teks
+                                                                        </div>
+                                                                    )}
+                                                                </div>
+                                                            );
+                                                        })}
+                                                    </div>
+                                                </div>
+                                            )}
+
                                             <div className="space-y-3">
                                                 {kiri.map((leftItem, idx) => {
                                                     const chosenRight = currentPairs[leftItem] || '';
                                                     const isDropdownOpen = openMatchingIndex === idx;
+                                                    const leftRawImg = getMenjodohkanOptionImage(activeSoal.gambar_opsi, 'kiri', leftItem);
+                                                    const leftImgSrc = leftRawImg ? getMediaUrl(leftRawImg) : null;
+                                                    const chosenRightRawImg = chosenRight
+                                                        ? getMenjodohkanOptionImage(activeSoal.gambar_opsi, 'kanan', chosenRight)
+                                                        : null;
+                                                    const chosenRightImgSrc = chosenRightRawImg ? getMediaUrl(chosenRightRawImg) : null;
+
                                                     const matchingOptions = kanan.map((rightItem, rIdx) => {
                                                         const usedByIndex = kiri.findIndex(
                                                             (otherLeft) => otherLeft !== leftItem && currentPairs[otherLeft] === rightItem
                                                         );
                                                         const usedElsewhere = usedByIndex !== -1;
+                                                        const rightRawImg = getMenjodohkanOptionImage(activeSoal.gambar_opsi, 'kanan', rightItem);
                                                         return {
                                                             value: rightItem,
                                                             label: rightItem,
+                                                            imageUrl: rightRawImg ? getMediaUrl(rightRawImg) : undefined,
                                                             badge: String.fromCharCode(65 + rIdx),
                                                             badgeClass: usedElsewhere
                                                                 ? 'bg-amber-50 text-amber-700 border-amber-200'
@@ -1246,21 +1362,44 @@ export default function SiswaCbtPage({ session, onLogout, idSesi }) {
                                                                     : 'border-slate-200/90 bg-white hover:border-slate-300'
                                                             }`}
                                                         >
-                                                            <div className="grid grid-cols-1 md:grid-cols-[1fr_auto_1fr] gap-2.5 md:gap-3 md:items-center">
-                                                                <div className="flex items-start gap-2.5 min-w-0">
-                                                                    <span className={`flex h-7 w-7 shrink-0 items-center justify-center rounded-lg text-xs font-bold transition-colors ${
-                                                                        chosenRight
-                                                                            ? 'bg-primary text-white shadow-xs'
-                                                                            : 'bg-slate-100 text-slate-700'
-                                                                    }`}>
-                                                                        {idx + 1}
-                                                                    </span>
-                                                                    <span className="text-sm sm:text-base font-medium text-slate-800 break-words pt-0.5 select-none">
-                                                                        {leftItem}
-                                                                    </span>
+                                                            <div className="grid grid-cols-1 md:grid-cols-[1fr_auto_1fr] gap-2.5 md:gap-3 md:items-start">
+                                                                <div className="min-w-0 space-y-2">
+                                                                    <div className="flex items-start gap-2.5 min-w-0">
+                                                                        <span className={`flex h-7 w-7 shrink-0 items-center justify-center rounded-lg text-xs font-bold transition-colors ${
+                                                                            chosenRight
+                                                                                ? 'bg-primary text-white shadow-xs'
+                                                                                : 'bg-slate-100 text-slate-700'
+                                                                        }`}>
+                                                                            {idx + 1}
+                                                                        </span>
+                                                                        <span className="text-sm sm:text-base font-medium text-slate-800 break-words pt-0.5 select-none">
+                                                                            {leftItem}
+                                                                        </span>
+                                                                    </div>
+                                                                    {leftImgSrc && (
+                                                                        <div className="pl-0 sm:pl-9">
+                                                                            <div className="inline-flex flex-col items-start gap-1.5 max-w-full rounded-xl border border-slate-200/90 bg-white p-1.5 shadow-2xs">
+                                                                                <img
+                                                                                    src={leftImgSrc}
+                                                                                    alt={`Gambar pernyataan ${idx + 1}: ${leftItem}`}
+                                                                                    onDragStart={(e) => e.preventDefault()}
+                                                                                    onClick={() => openZoomModal(leftImgSrc, `Pernyataan #${idx + 1} — ${leftItem}`)}
+                                                                                    title="Klik untuk memperbesar gambar"
+                                                                                    className="max-h-36 sm:max-h-40 max-w-full cursor-zoom-in rounded-lg bg-slate-50 object-contain transition hover:opacity-95"
+                                                                                />
+                                                                                <button
+                                                                                    type="button"
+                                                                                    onClick={() => openZoomModal(leftImgSrc, `Pernyataan #${idx + 1} — ${leftItem}`)}
+                                                                                    className="inline-flex items-center gap-1 rounded-md bg-primary/5 px-2 py-0.5 text-[11px] font-semibold text-primary hover:bg-primary/10 transition"
+                                                                                >
+                                                                                    🔍 Perbesar gambar
+                                                                                </button>
+                                                                            </div>
+                                                                        </div>
+                                                                    )}
                                                                 </div>
 
-                                                                <div className="flex items-center justify-center">
+                                                                <div className="flex items-center justify-center md:pt-2">
                                                                     <span className={`hidden md:inline-flex h-8 w-8 items-center justify-center rounded-full border font-bold text-sm transition-colors ${
                                                                         chosenRight
                                                                             ? 'bg-primary/10 border-primary/25 text-primary'
@@ -1273,28 +1412,50 @@ export default function SiswaCbtPage({ session, onLogout, idSesi }) {
                                                                     }`}>↓ Pilih Pasangan</span>
                                                                 </div>
 
-                                                                <div className="flex items-center gap-2 min-w-0">
-                                                                    <FormSelect
-                                                                        ariaLabel={`Pasangan untuk ${leftItem}`}
-                                                                        value={chosenRight}
-                                                                        onChange={(nextVal) => handleAnswerChangeMenjodohkan(activeSoal.id_detail, leftItem, nextVal)}
-                                                                        options={matchingOptions}
-                                                                        placeholder="Pilih pasangan jawaban..."
-                                                                        searchPlaceholder="Cari jawaban pasangan..."
-                                                                        wrapSelected
-                                                                        onOpenChange={(isOpen) => setOpenMatchingIndex(isOpen ? idx : (prev) => (prev === idx ? null : prev))}
-                                                                        className="flex-1 min-w-0 !space-y-0"
-                                                                    />
-                                                                    {chosenRight && (
-                                                                        <button
-                                                                            type="button"
-                                                                            onClick={() => handleAnswerChangeMenjodohkan(activeSoal.id_detail, leftItem, '')}
-                                                                            aria-label={`Hapus pasangan untuk ${leftItem}`}
-                                                                            title="Hapus pasangan ini"
-                                                                            className="flex h-12 w-11 shrink-0 items-center justify-center rounded-2xl border border-slate-200 bg-white text-slate-400 hover:border-rose-200 hover:bg-rose-50 hover:text-rose-600 transition cursor-pointer"
-                                                                        >
-                                                                            ✕
-                                                                        </button>
+                                                                <div className="min-w-0 space-y-2">
+                                                                    <div className="flex items-center gap-2 min-w-0">
+                                                                        <FormSelect
+                                                                            ariaLabel={`Pasangan untuk ${leftItem}`}
+                                                                            value={chosenRight}
+                                                                            onChange={(nextVal) => handleAnswerChangeMenjodohkan(activeSoal.id_detail, leftItem, nextVal)}
+                                                                            options={matchingOptions}
+                                                                            placeholder="Pilih pasangan jawaban..."
+                                                                            searchPlaceholder="Cari jawaban pasangan..."
+                                                                            wrapSelected
+                                                                            onImagePreview={(url, lbl) => openZoomModal(url, `Pilihan Kanan — ${lbl}`)}
+                                                                            onOpenChange={(isOpen) => setOpenMatchingIndex(isOpen ? idx : (prev) => (prev === idx ? null : prev))}
+                                                                            className="flex-1 min-w-0 !space-y-0"
+                                                                        />
+                                                                        {chosenRight && (
+                                                                            <button
+                                                                                type="button"
+                                                                                onClick={() => handleAnswerChangeMenjodohkan(activeSoal.id_detail, leftItem, '')}
+                                                                                aria-label={`Hapus pasangan untuk ${leftItem}`}
+                                                                                title="Hapus pasangan ini"
+                                                                                className="flex h-12 w-11 shrink-0 items-center justify-center rounded-2xl border border-slate-200 bg-white text-slate-400 hover:border-rose-200 hover:bg-rose-50 hover:text-rose-600 transition cursor-pointer"
+                                                                            >
+                                                                                ✕
+                                                                            </button>
+                                                                        )}
+                                                                    </div>
+                                                                    {chosenRightImgSrc && (
+                                                                        <div className="inline-flex flex-col items-start gap-1.5 max-w-full rounded-xl border border-primary/20 bg-white p-1.5 shadow-2xs">
+                                                                            <img
+                                                                                src={chosenRightImgSrc}
+                                                                                alt={`Gambar pasangan terpilih: ${chosenRight}`}
+                                                                                onDragStart={(e) => e.preventDefault()}
+                                                                                onClick={() => openZoomModal(chosenRightImgSrc, `Pasangan Terpilih — ${chosenRight}`)}
+                                                                                title="Klik untuk memperbesar gambar"
+                                                                                className="max-h-32 sm:max-h-36 max-w-full cursor-zoom-in rounded-lg bg-slate-50 object-contain transition hover:opacity-95"
+                                                                            />
+                                                                            <button
+                                                                                type="button"
+                                                                                onClick={() => openZoomModal(chosenRightImgSrc, `Pasangan Terpilih — ${chosenRight}`)}
+                                                                                className="inline-flex items-center gap-1 rounded-md bg-primary/5 px-2 py-0.5 text-[11px] font-semibold text-primary hover:bg-primary/10 transition"
+                                                                            >
+                                                                                🔍 Perbesar gambar
+                                                                            </button>
+                                                                        </div>
                                                                     )}
                                                                 </div>
                                                             </div>
@@ -1304,53 +1465,109 @@ export default function SiswaCbtPage({ session, onLogout, idSesi }) {
                                             </div>
                                         </div>
                                     );
-                                })() : activeSoal.jenis_soal === 'pilihan_ganda' || activeSoal.jenis_soal === 'pilihan_ganda_kompleks' ? (
-                                    <div className="grid gap-3">
-                                        {(activeSoal.opsi_jawaban || []).map((opsi, idx) => {
-                                            const isKompleks = activeSoal.jenis_soal === 'pilihan_ganda_kompleks';
-                                            let isChecked = false;
-                                            if (isKompleks) {
-                                                try {
-                                                    const arr = JSON.parse(jawaban[activeSoal.id_detail] || '[]');
-                                                    isChecked = Array.isArray(arr) && arr.includes(opsi);
-                                                } catch { isChecked = false; }
-                                            } else {
-                                                isChecked = jawaban[activeSoal.id_detail] === opsi;
-                                            }
+                                })() : activeSoal.jenis_soal === 'pilihan_ganda' || activeSoal.jenis_soal === 'pilihan_ganda_kompleks' ? (() => {
+                                    const opsiList = activeSoal.opsi_jawaban || [];
+                                    const hasAnyOptionImg = opsiList.some((opsi) => Boolean(getPgOptionImage(activeSoal.gambar_opsi, opsi)));
+                                    const isAcakOpsi = Boolean(sesiData?.acak_opsi);
 
-                                            return (
-                                                <label
-                                                    key={idx}
-                                                    className={`group relative flex cursor-pointer items-start space-x-4 rounded-2xl border p-4 transition-all hover:bg-slate-50 ${
-                                                        isChecked
-                                                            ? 'border-primary bg-primary/5/50 shadow-sm'
-                                                            : 'border-border hover:border-primary/30'
-                                                    }`}
-                                                >
-                                                    <div className="flex h-6 items-center">
-                                                        <input
-                                                            type={isKompleks ? "checkbox" : "radio"}
-                                                            name={`soal-${activeSoal.id_detail}${isKompleks ? `-${idx}` : ''}`}
-                                                            value={opsi}
-                                                            checked={isChecked}
-                                                            onChange={(e) => {
-                                                                if (isKompleks) {
-                                                                    handleAnswerChangeKompleks(activeSoal.id_detail, e.target.value, e.target.checked);
-                                                                } else {
-                                                                    handleAnswerChange(activeSoal.id_detail, e.target.value);
-                                                                }
-                                                            }}
-                                                            className={`h-5 w-5 border-slate-300 text-primary focus:ring-primary ${isKompleks ? 'rounded' : 'rounded-full'}`}
-                                                        />
-                                                    </div>
-                                                    <div className="flex-1 text-slate-700 font-medium">
-                                                        {opsi}
-                                                    </div>
-                                                </label>
-                                            );
-                                        })}
-                                    </div>
-                                ) : (
+                                    return (
+                                        <div className={hasAnyOptionImg ? 'grid grid-cols-1 sm:grid-cols-2 gap-3.5' : 'grid gap-3'}>
+                                            {opsiList.map((opsi, idx) => {
+                                                const isKompleks = activeSoal.jenis_soal === 'pilihan_ganda_kompleks';
+                                                const letter = String.fromCharCode(65 + idx);
+                                                const rawOptImg = getPgOptionImage(activeSoal.gambar_opsi, opsi);
+                                                const optImgSrc = rawOptImg ? getMediaUrl(rawOptImg) : null;
+                                                const hideOptionText = shouldHidePgOptionText(opsi, Boolean(optImgSrc), isAcakOpsi);
+                                                const zoomCaption = hideOptionText ? `Opsi ${letter}` : `Opsi ${letter} — ${opsi}`;
+                                                const imgAlt = hideOptionText ? `Gambar Opsi ${letter}` : `Gambar Opsi ${letter}: ${opsi}`;
+
+                                                let isChecked = false;
+                                                if (isKompleks) {
+                                                    try {
+                                                        const arr = JSON.parse(jawaban[activeSoal.id_detail] || '[]');
+                                                        isChecked = Array.isArray(arr) && arr.includes(opsi);
+                                                    } catch { isChecked = false; }
+                                                } else {
+                                                    isChecked = jawaban[activeSoal.id_detail] === opsi;
+                                                }
+
+                                                return (
+                                                    <label
+                                                        key={idx}
+                                                        className={`group relative flex cursor-pointer flex-col gap-3 rounded-2xl border p-3.5 sm:p-4 transition-all ${
+                                                            isChecked
+                                                                ? 'border-primary bg-primary/[0.05] shadow-sm ring-2 ring-primary/15'
+                                                                : 'border-border bg-white hover:border-primary/30 hover:bg-slate-50/70'
+                                                        }`}
+                                                    >
+                                                        <div className="flex items-start gap-3">
+                                                            <div className="flex h-6 shrink-0 items-center">
+                                                                <input
+                                                                    type={isKompleks ? 'checkbox' : 'radio'}
+                                                                    name={`soal-${activeSoal.id_detail}${isKompleks ? `-${idx}` : ''}`}
+                                                                    value={opsi}
+                                                                    checked={isChecked}
+                                                                    onChange={(e) => {
+                                                                        if (isKompleks) {
+                                                                            handleAnswerChangeKompleks(activeSoal.id_detail, e.target.value, e.target.checked);
+                                                                        } else {
+                                                                            handleAnswerChange(activeSoal.id_detail, e.target.value);
+                                                                        }
+                                                                    }}
+                                                                    className={`h-5 w-5 border-slate-300 text-primary focus:ring-primary ${isKompleks ? 'rounded' : 'rounded-full'}`}
+                                                                />
+                                                            </div>
+                                                            <span
+                                                                className={`flex h-6 w-6 shrink-0 items-center justify-center rounded-lg text-xs font-bold ${
+                                                                    isChecked
+                                                                        ? 'bg-primary text-white'
+                                                                        : 'bg-slate-100 text-slate-600'
+                                                                }`}
+                                                            >
+                                                                {letter}
+                                                            </span>
+                                                            {!hideOptionText && (
+                                                                <div className="min-w-0 flex-1 text-sm sm:text-base text-slate-700 font-medium break-words select-none">
+                                                                    {opsi}
+                                                                </div>
+                                                            )}
+                                                        </div>
+
+                                                        {optImgSrc && (
+                                                            <div className="mt-auto space-y-1.5 pt-1">
+                                                                <div className="overflow-hidden rounded-xl border border-slate-200/80 bg-white p-1.5 shadow-2xs">
+                                                                    <img
+                                                                        src={optImgSrc}
+                                                                        alt={imgAlt}
+                                                                        onDragStart={(e) => e.preventDefault()}
+                                                                        onClick={(e) => {
+                                                                            e.preventDefault();
+                                                                            e.stopPropagation();
+                                                                            openZoomModal(optImgSrc, zoomCaption);
+                                                                        }}
+                                                                        title="Klik untuk memperbesar gambar"
+                                                                        className="max-h-44 sm:max-h-52 w-full cursor-zoom-in rounded-lg bg-slate-50/70 object-contain transition hover:opacity-95"
+                                                                    />
+                                                                </div>
+                                                                <button
+                                                                    type="button"
+                                                                    onClick={(e) => {
+                                                                        e.preventDefault();
+                                                                        e.stopPropagation();
+                                                                        openZoomModal(optImgSrc, zoomCaption);
+                                                                    }}
+                                                                    className="inline-flex items-center gap-1 rounded-lg bg-primary/5 px-2.5 py-1 text-xs font-semibold text-primary hover:bg-primary/10 transition"
+                                                                >
+                                                                    🔍 Perbesar gambar
+                                                                </button>
+                                                            </div>
+                                                        )}
+                                                    </label>
+                                                );
+                                            })}
+                                        </div>
+                                    );
+                                })() : (
                                     <textarea
                                         value={jawaban[activeSoal.id_detail] || ''}
                                         onChange={(e) => handleAnswerChange(activeSoal.id_detail, e.target.value)}

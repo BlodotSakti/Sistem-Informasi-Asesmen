@@ -68,6 +68,7 @@ class SesiAsesmen extends Model
         'tampilkan_kunci',
         'distribusi_paket',
         'acak_soal',
+        'acak_opsi',
         'token',
     ];
 
@@ -81,6 +82,7 @@ class SesiAsesmen extends Model
         'tampilkan_kunci' => 'boolean',
         'distribusi_paket' => 'boolean',
         'acak_soal' => 'boolean',
+        'acak_opsi' => 'boolean',
     ];
 
     public function kelas(): BelongsTo
@@ -198,6 +200,71 @@ class SesiAsesmen extends Model
             'details' => $selectedDetails,
             'total_bobot' => (float) $selectedDetails->sum('bobot_nilai'),
         ];
+    }
+
+    /**
+     * Mengacak opsi jawaban secara deterministik per siswa & percobaan menggunakan SHA-256
+     * bila `acak_opsi` diaktifkan pada sesi ini (untuk Pilihan Ganda, PG Kompleks, dan sisi kiri Mencocokkan).
+     * Sisi kanan Mencocokkan selalu diacak per siswa agar tidak sejajar 1-1 dengan sisi kiri.
+     */
+    public function resolveOpsiForSiswa(
+        BankSoal $bankSoal,
+        int $idDetail,
+        int $idSiswa,
+        int $attemptIndex = 0
+    ): mixed {
+        $opsiJawaban = $bankSoal->opsi_jawaban;
+
+        if ($bankSoal->jenis_soal === 'benar_salah') {
+            return ['Benar', 'Salah'];
+        }
+
+        if ($bankSoal->jenis_soal === 'menjodohkan' && is_array($opsiJawaban)) {
+            $kiri = array_values((array) ($opsiJawaban['kiri'] ?? []));
+            $kanan = array_values((array) ($opsiJawaban['kanan'] ?? []));
+
+            if ($this->acak_opsi && count($kiri) > 1) {
+                $kiri = collect($kiri)
+                    ->values()
+                    ->sortBy(function ($item, $idx) use ($idSiswa, $attemptIndex, $idDetail) {
+                        return hash('sha256', "menjodohkan_kiri:{$this->id_sesi}:{$idSiswa}:{$attemptIndex}:{$idDetail}:{$idx}:{$item}");
+                    }, SORT_STRING)
+                    ->values()
+                    ->all();
+            }
+
+            if (count($kanan) > 1) {
+                $kanan = collect($kanan)
+                    ->values()
+                    ->sortBy(function ($item, $idx) use ($idSiswa, $attemptIndex, $idDetail) {
+                        return hash('sha256', "menjodohkan:{$this->id_sesi}:{$idSiswa}:{$attemptIndex}:{$idDetail}:{$idx}:{$item}");
+                    }, SORT_STRING)
+                    ->values()
+                    ->all();
+            }
+
+            return [
+                'kiri' => $kiri,
+                'kanan' => $kanan,
+            ];
+        }
+
+        if (
+            $this->acak_opsi &&
+            in_array($bankSoal->jenis_soal, ['pilihan_ganda', 'pilihan_ganda_kompleks'], true) &&
+            is_array($opsiJawaban) &&
+            count($opsiJawaban) > 1
+        ) {
+            return collect($opsiJawaban)
+                ->values()
+                ->sortBy(function ($item, $idx) use ($idSiswa, $attemptIndex, $idDetail) {
+                    return hash('sha256', "opsi:{$this->id_sesi}:{$idSiswa}:{$attemptIndex}:{$idDetail}:{$idx}:{$item}");
+                }, SORT_STRING)
+                ->values()
+                ->all();
+        }
+
+        return $opsiJawaban;
     }
 
     /**
