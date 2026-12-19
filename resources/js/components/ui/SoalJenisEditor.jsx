@@ -6,6 +6,7 @@ import {
     getMenjodohkanOptionImage,
 } from '../../lib/soalHelpers';
 import { getMediaUrl } from '../../lib/api';
+import MathText from './MathText';
 
 function OptionImagePicker({
     image,
@@ -385,7 +386,7 @@ export function MenjodohkanReviewList({
                                     <span className="mr-1.5 inline-flex h-5 w-5 items-center justify-center rounded-md bg-white/80 text-[11px] font-bold text-slate-500 border border-slate-200">
                                         {idx + 1}
                                     </span>
-                                    {leftItem}
+                                    <MathText text={leftItem} />
                                 </div>
                                 {renderMiniImage(leftImg, `Pernyataan ${idx + 1}: ${leftItem}`)}
                             </div>
@@ -394,7 +395,7 @@ export function MenjodohkanReviewList({
                                 <div className="flex flex-wrap items-center justify-between gap-2">
                                     <span className={`font-medium break-words ${isPairRight ? 'text-emerald-800' : 'text-rose-700'}`}>
                                         <span className="sm:hidden text-slate-400 mr-1">→</span>
-                                        {chosen || <em className="text-slate-400 font-normal">Tidak dijawab</em>}
+                                        {chosen ? <MathText text={chosen} /> : <em className="text-slate-400 font-normal">Tidak dijawab</em>}
                                     </span>
                                     <span className={`shrink-0 rounded-full px-2 py-0.5 text-[10px] font-bold ${
                                         isPairRight ? 'bg-emerald-100 text-emerald-700' : 'bg-rose-100 text-rose-700'
@@ -408,7 +409,7 @@ export function MenjodohkanReviewList({
                         {!isPairRight && showKunci && expected && (
                             <div className="mt-2 pt-2 border-t border-rose-200/60 text-[11px] text-emerald-700 font-medium">
                                 <div>
-                                    Kunci seharusnya: <strong className="text-emerald-800">{expected}</strong>
+                                    Kunci seharusnya: <strong className="text-emerald-800"><MathText text={expected} /></strong>
                                 </div>
                                 {renderMiniImage(expectedImg, `Kunci Seharusnya: ${expected}`)}
                             </div>

@@ -4,6 +4,8 @@ import ImageLightboxModal from '../components/ui/ImageLightboxModal';
 import CbtAudioPlayer from '../components/ui/CbtAudioPlayer';
 import FormSelect from '../components/ui/FormSelect';
 import { MenjodohkanReviewList } from '../components/ui/SoalJenisEditor';
+import MathText, { MathEssayAnswerDisplay } from '../components/ui/MathText';
+import { MathEssayEditor } from '../components/ui/MathEquationEditor';
 import { getMediaUrl } from '../lib/api';
 import {
     formatJenisSoalLabel,
@@ -710,7 +712,9 @@ export default function SiswaCbtPage({ session, onLogout, idSesi }) {
                                         {soalStatus === 'benar' ? '✓ Benar' : soalStatus === 'sebagian' ? '◐ Sebagian Benar' : '✗ Salah'} — {Number(item.skor_diperoleh).toFixed(2).replace(/\.00$/, '')}/{Number(item.bobot_nilai).toFixed(2).replace(/\.00$/, '')}
                                     </span>
                                 </div>
-                                <p className="mt-2 text-sm text-slate-600 whitespace-pre-wrap">{item.isi_soal}</p>
+                                <p className="mt-2 text-sm text-slate-600 whitespace-pre-wrap">
+                                    <MathText text={item.isi_soal} />
+                                </p>
                                 {imgSrc && (
                                     <div className="mt-3">
                                         <div className="inline-block max-w-full">
@@ -804,7 +808,9 @@ export default function SiswaCbtPage({ session, onLogout, idSesi }) {
                                                                 {letter}
                                                             </span>
                                                             {!hideOptionText && (
-                                                                <span className="font-medium break-words">{opsi}</span>
+                                                                <span className="font-medium break-words">
+                                                                    <MathText text={opsi} />
+                                                                </span>
                                                             )}
                                                         </div>
                                                         {label && <span className="text-[11px] sm:text-xs font-bold uppercase tracking-wider opacity-80">{label}</span>}
@@ -835,14 +841,18 @@ export default function SiswaCbtPage({ session, onLogout, idSesi }) {
 
                                 {item.jenis_soal !== 'menjodohkan' && (!Array.isArray(item.opsi_jawaban) || item.opsi_jawaban.length === 0) && (
                                     <div className={`mt-3 grid gap-2 text-sm ${resultData.sesi?.tampilkan_kunci !== false ? 'sm:grid-cols-2' : ''}`}>
-                                        <div className="rounded-xl bg-white/80 px-4 py-2 border border-border">
+                                        <div className="rounded-xl bg-white/80 px-4 py-2.5 border border-border">
                                             <span className="font-medium text-slate-500">Jawaban Anda:</span>
-                                            <p className="mt-1 text-slate-800">{formatJawaban(item.jawaban_siswa, item.jenis_soal) || <em className="text-slate-400">Tidak dijawab</em>}</p>
+                                            <div className="mt-1.5 text-slate-800">
+                                                <MathEssayAnswerDisplay text={formatJawaban(item.jawaban_siswa, item.jenis_soal)} />
+                                            </div>
                                         </div>
                                         {resultData.sesi?.tampilkan_kunci !== false && (
-                                            <div className="rounded-xl bg-white/80 px-4 py-2 border border-border">
+                                            <div className="rounded-xl bg-white/80 px-4 py-2.5 border border-border">
                                                 <span className="font-medium text-slate-500">Kunci Jawaban:</span>
-                                                <p className="mt-1 text-slate-800">{formatJawaban(item.kunci_jawaban, item.jenis_soal)}</p>
+                                                <div className="mt-1.5 text-slate-800">
+                                                    <MathEssayAnswerDisplay text={formatJawaban(item.kunci_jawaban, item.jenis_soal)} />
+                                                </div>
                                             </div>
                                         )}
                                     </div>
@@ -1216,7 +1226,7 @@ export default function SiswaCbtPage({ session, onLogout, idSesi }) {
                             </div>
 
                             <div className="prose prose-slate max-w-none text-lg leading-relaxed text-slate-700 whitespace-pre-wrap select-none">
-                                {activeSoal.isi_soal}
+                                <MathText text={activeSoal.isi_soal} />
                                 {activeSoal.gambar_soal && (
                                     <div className="mt-4">
                                         <div className="inline-block max-w-full">
@@ -1584,7 +1594,7 @@ export default function SiswaCbtPage({ session, onLogout, idSesi }) {
                                                             </span>
                                                             {!hideOptionText && (
                                                                 <div className="min-w-0 flex-1 text-sm sm:text-base text-slate-700 font-medium break-words select-none">
-                                                                    {opsi}
+                                                                    <MathText text={opsi} />
                                                                 </div>
                                                             )}
                                                         </div>
@@ -1624,28 +1634,29 @@ export default function SiswaCbtPage({ session, onLogout, idSesi }) {
                                         </div>
                                     );
                                 })() : (
-                                    <textarea
+                                    <MathEssayEditor
+                                        soalId={activeSoal.id_detail}
                                         value={jawaban[activeSoal.id_detail] || ''}
-                                        onChange={(e) => handleAnswerChange(activeSoal.id_detail, e.target.value)}
-                                        onPaste={(e) => {
-                                            e.preventDefault();
-                                            triggerWarning('Menempelkan teks (Paste) tidak diizinkan pada jawaban esai. Silakan ketik jawaban secara manual.');
+                                        defaultMathMode={Boolean(activeSoal.has_math_steps)}
+                                        onChange={(nextVal) => handleAnswerChange(activeSoal.id_detail, nextVal)}
+                                        antiCheatHandlers={{
+                                            onPaste: (e) => {
+                                                e.preventDefault();
+                                                triggerWarning('Menempelkan teks (Paste) tidak diizinkan pada jawaban esai. Silakan ketik jawaban secara manual.');
+                                            },
+                                            onCopy: (e) => {
+                                                e.preventDefault();
+                                                triggerWarning('Menyalin teks (Copy) tidak diizinkan selama ujian.');
+                                            },
+                                            onCut: (e) => {
+                                                e.preventDefault();
+                                                triggerWarning('Memotong teks (Cut) tidak diizinkan selama ujian.');
+                                            },
+                                            onDrop: (e) => {
+                                                e.preventDefault();
+                                                triggerWarning('Menyeret teks (Drag-and-Drop) tidak diizinkan pada jawaban esai.');
+                                            },
                                         }}
-                                        onCopy={(e) => {
-                                            e.preventDefault();
-                                            triggerWarning('Menyalin teks (Copy) tidak diizinkan selama ujian.');
-                                        }}
-                                        onCut={(e) => {
-                                            e.preventDefault();
-                                            triggerWarning('Memotong teks (Cut) tidak diizinkan selama ujian.');
-                                        }}
-                                        onDrop={(e) => {
-                                            e.preventDefault();
-                                            triggerWarning('Menyeret teks (Drag-and-Drop) tidak diizinkan pada jawaban esai.');
-                                        }}
-                                        rows={6}
-                                        className="w-full rounded-2xl border border-slate-300 p-4 text-slate-700 shadow-sm outline-none transition focus:border-primary focus:ring-1 focus:ring-primary select-text"
-                                        placeholder="Ketikkan jawaban essay Anda di sini..."
                                     />
                                 )}
                             </div>

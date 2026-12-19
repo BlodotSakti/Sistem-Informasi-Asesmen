@@ -2,6 +2,7 @@ import React, { useState, useRef, useEffect, useMemo } from 'react';
 import ImageLightboxModal from './ImageLightboxModal';
 import { BenarSalahEditor, MenjodohkanEditor, PilihanGandaOpsiEditor } from './SoalJenisEditor';
 import FormSelect from './FormSelect';
+import { MathFieldHelper } from './MathEquationEditor';
 import {
     JENIS_SOAL_OPTIONS,
     BLOOM_LEVEL_OPTIONS,
@@ -23,6 +24,9 @@ export default function BankSoalForm({
 }) {
     const imageInputRef = useRef(null);
     const audioInputRef = useRef(null);
+    const isiSoalRef = useRef(null);
+    const kunciEsaiRef = useRef(null);
+    const mathStepsRef = useRef(null);
     const [zoomedImage, setZoomedImage] = useState(null);
     const openZoomImage = (url, caption = '') => setZoomedImage(url ? { url, caption } : null);
 
@@ -258,9 +262,11 @@ export default function BankSoalForm({
                     </div>
                 </div>
 
-                <label className="min-w-0 space-y-2 text-sm font-medium text-slate-700 md:col-span-2">
-                    <span>Isi Soal</span>
+                <div className="min-w-0 space-y-2 text-sm font-medium text-slate-700 md:col-span-2">
+                    <label htmlFor="bank-form-isi-soal" className="block">Isi Soal</label>
                     <textarea
+                        id="bank-form-isi-soal"
+                        ref={isiSoalRef}
                         required
                         rows="4"
                         value={bankForm.isi_soal}
@@ -268,7 +274,14 @@ export default function BankSoalForm({
                         className="w-full min-w-0 rounded-2xl border border-slate-300 bg-white px-4 py-3 outline-none transition focus:border-slate-900"
                         placeholder="Tulis soal secara lengkap"
                     />
-                </label>
+                    <MathFieldHelper
+                        value={bankForm.isi_soal}
+                        onChange={(val) => setBankForm((current) => ({ ...current, isi_soal: val }))}
+                        inputRef={isiSoalRef}
+                        wrapDollar={true}
+                        buttonLabel="∑ Sisipkan Rumus MTK"
+                    />
+                </div>
 
                 <div className="min-w-0 md:col-span-2 grid grid-cols-1 lg:grid-cols-2 gap-4">
                     {/* Gambar Pendukung (Opsional) */}
@@ -444,8 +457,8 @@ export default function BankSoalForm({
                         />
                     </div>
                 ) : (
-                    <label className="min-w-0 space-y-2 text-sm font-medium text-slate-700 md:col-span-2">
-                        <span>Kunci Jawaban</span>
+                    <div className="min-w-0 space-y-2 text-sm font-medium text-slate-700 md:col-span-2">
+                        <label htmlFor="bank-form-kunci-jawaban" className="block">Kunci Jawaban</label>
                         {bankForm.jenis_soal === 'pilihan_ganda_kompleks' ? (
                             <div className="flex flex-wrap gap-4 pt-2">
                                 {bankForm.opsi_jawaban.filter(Boolean).map((opsi, idx) => (
@@ -474,15 +487,28 @@ export default function BankSoalForm({
                                 )}
                             </div>
                         ) : (
-                            <input
-                                required
-                                value={bankForm.kunci_jawaban}
-                                onChange={(event) => setBankForm((current) => ({ ...current, kunci_jawaban: event.target.value }))}
-                                className="w-full min-w-0 rounded-2xl border border-slate-300 bg-white px-4 py-3 outline-none transition focus:border-slate-900"
-                                placeholder={bankForm.jenis_soal === 'esai' ? 'Panduan jawaban esai' : 'Harus sama dengan salah satu opsi'}
-                            />
+                            <div>
+                                <input
+                                    id="bank-form-kunci-jawaban"
+                                    ref={kunciEsaiRef}
+                                    required
+                                    value={bankForm.kunci_jawaban}
+                                    onChange={(event) => setBankForm((current) => ({ ...current, kunci_jawaban: event.target.value }))}
+                                    className="w-full min-w-0 rounded-2xl border border-slate-300 bg-white px-4 py-3 outline-none transition focus:border-slate-900"
+                                    placeholder={bankForm.jenis_soal === 'esai' ? 'Panduan jawaban esai' : 'Harus sama dengan salah satu opsi'}
+                                />
+                                {bankForm.jenis_soal === 'esai' && (
+                                    <MathFieldHelper
+                                        value={bankForm.kunci_jawaban}
+                                        onChange={(val) => setBankForm((current) => ({ ...current, kunci_jawaban: val }))}
+                                        inputRef={kunciEsaiRef}
+                                        wrapDollar={true}
+                                        buttonLabel="∑ Rumus Kunci Esai"
+                                    />
+                                )}
+                            </div>
                         )}
-                    </label>
+                    </div>
                 )}
 
                 {bankForm.jenis_soal === 'esai' && (
@@ -523,11 +549,19 @@ export default function BankSoalForm({
 
                         {bankForm.use_math && (
                             <>
-                                <label className="min-w-0 space-y-2 text-sm font-medium text-slate-700 md:col-span-2">
-                                    <span>Langkah Matematis (Satu persamaan per baris)</span>
-                                    <p className="text-xs font-normal text-slate-500">Contoh: <code>Q = 1000 - 0.5P</code></p>
-                                    <textarea rows="3" value={bankForm.math_steps} onChange={(event) => setBankForm((current) => ({ ...current, math_steps: event.target.value }))} className="w-full min-w-0 rounded-2xl border border-slate-300 bg-white px-4 py-3 outline-none transition focus:border-slate-900" placeholder="Langkah 1&#10;Langkah 2" />
-                                </label>
+                                <div className="min-w-0 space-y-2 text-sm font-medium text-slate-700 md:col-span-2">
+                                    <label htmlFor="bank-form-math-steps" className="block">Langkah Matematis (Satu persamaan per baris)</label>
+                                    <p className="text-xs font-normal text-slate-500">Contoh: <code>Q = 1000 - 0.5P</code> atau gunakan tombol keypad di bawah untuk pecahan/akar/pangkat.</p>
+                                    <textarea id="bank-form-math-steps" ref={mathStepsRef} rows="3" value={bankForm.math_steps} onChange={(event) => setBankForm((current) => ({ ...current, math_steps: event.target.value }))} className="w-full min-w-0 rounded-2xl border border-slate-300 bg-white px-4 py-3 outline-none transition focus:border-slate-900 font-mono text-xs sm:text-sm" placeholder="Langkah 1&#10;Langkah 2" />
+                                    <MathFieldHelper
+                                        value={bankForm.math_steps}
+                                        onChange={(val) => setBankForm((current) => ({ ...current, math_steps: val }))}
+                                        inputRef={mathStepsRef}
+                                        wrapDollar={false}
+                                        autoMath={true}
+                                        buttonLabel="∑ Keypad Langkah MTK"
+                                    />
+                                </div>
                                 <label className="min-w-0 space-y-2 text-sm font-medium text-slate-700 md:col-span-2">
                                     <span>Bobot Matematika (SymPy)</span>
                                     <input type="number" step="0.1" min="0" max="1" value={bankForm.math_weight} onChange={(event) => setBankForm((current) => ({ ...current, math_weight: event.target.value }))} className="w-full min-w-0 rounded-2xl border border-slate-300 bg-white px-4 py-3 outline-none transition focus:border-slate-900" />

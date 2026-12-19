@@ -5,6 +5,7 @@ import { adminNavigation } from './adminNavigation';
 import * as XLSX from 'xlsx';
 import BankSoalForm from '../components/ui/BankSoalForm';
 import FilterSelect from '../components/ui/FilterSelect';
+import MathText from '../components/ui/MathText';
 import { ConfirmModal, PopupModal } from '../components/ui/ConfirmModal';
 import { downloadBankSoalTemplateExcel, parseBankSoalExcelRows, extractCellImagesFromXlsxBinary } from '../lib/bankSoalExcel';
 import {
@@ -784,7 +785,7 @@ export default function AdminBankSoalPage({ session, onLogout }) {
                                                         </td>
                                                         <td className="px-5 py-4 text-slate-600 whitespace-nowrap">{soal.level_kognitif}</td>
                                                         <td className="px-5 py-4 text-slate-600 max-w-xs" title={soal.isi_soal}>
-                                                            <p className="truncate">{soal.isi_soal}</p>
+                                                            <div className="line-clamp-2 break-words"><MathText text={soal.isi_soal} /></div>
                                                             {(soal.gambar_soal || soal.audio_soal || countGambarOpsi(soal.gambar_opsi) > 0) && (
                                                                 <div className="mt-1 flex flex-wrap items-center gap-1.5">
                                                                     {soal.gambar_soal && (

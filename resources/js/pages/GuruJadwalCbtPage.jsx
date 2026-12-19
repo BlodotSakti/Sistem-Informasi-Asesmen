@@ -10,6 +10,7 @@ import FilterSelect from '../components/ui/FilterSelect';
 import FormSelect from '../components/ui/FormSelect';
 import ImageLightboxModal from '../components/ui/ImageLightboxModal';
 import { MenjodohkanReviewList } from '../components/ui/SoalJenisEditor';
+import MathText, { MathEssayAnswerDisplay } from '../components/ui/MathText';
 import {
     JENIS_SOAL_OPTIONS,
     BLOOM_LEVEL_OPTIONS,
@@ -1802,8 +1803,17 @@ export default function GuruJadwalCbtPage({ session, onLogout }) {
                                                             </div>
                                                             <span className="text-xs font-medium text-slate-500">Bobot: {s.bobot_nilai}</span>
                                                         </div>
-                                                        <p className="text-sm text-slate-600 whitespace-pre-wrap">{s.isi_soal}</p>
-                                                        <p className="mt-1 text-xs text-emerald-600 font-medium whitespace-pre-wrap">Kunci: {formatKunciOrJawaban(s.jenis_soal, s.kunci_jawaban)}</p>
+                                                        <p className="text-sm text-slate-600 whitespace-pre-wrap"><MathText text={s.isi_soal} /></p>
+                                                        <div className="mt-1 text-xs text-emerald-600 font-medium whitespace-pre-wrap">
+                                                            <span>Kunci: </span>
+                                                            {(s.jenis_soal === 'esai' || s.jenis_soal === 'essay') ? (
+                                                                <div className="mt-1">
+                                                                    <MathEssayAnswerDisplay text={formatKunciOrJawaban(s.jenis_soal, s.kunci_jawaban)} />
+                                                                </div>
+                                                            ) : (
+                                                                <MathText text={formatKunciOrJawaban(s.jenis_soal, s.kunci_jawaban)} />
+                                                            )}
+                                                        </div>
                                                         {(s.jenis_soal === 'esai' || s.jenis_soal === 'essay') && s.keywords && (
                                                             <p className="mt-1 text-xs text-indigo-600 font-medium whitespace-pre-wrap">Kata Kunci: {(() => { 
                                                                 if (Array.isArray(s.keywords)) return s.keywords.join(', ');
@@ -2244,7 +2254,7 @@ export default function GuruJadwalCbtPage({ session, onLogout }) {
                                                                                             </div>
                                                                                             
                                                                                             <div className="mb-3 space-y-2.5">
-                                                                                                <p className="text-sm text-slate-700 whitespace-pre-wrap">{soal.isi_soal}</p>
+                                                                                                <p className="text-sm text-slate-700 whitespace-pre-wrap"><MathText text={soal.isi_soal} /></p>
                                                                                                 {(soal.gambar_soal_url || soal.gambar_soal) && (
                                                                                                     <div>
                                                                                                         <div className="inline-block max-w-full">
@@ -2289,13 +2299,21 @@ export default function GuruJadwalCbtPage({ session, onLogout }) {
                                                                                                 />
                                                                                             ) : (
                                                                                                 <div className="grid gap-4 sm:grid-cols-2 mt-1">
-                                                                                                    <div>
+                                                                                                    <div className="min-w-0">
                                                                                                         <span className="text-slate-500 block mb-1">Jawaban Siswa:</span>
-                                                                                                        <span className="text-slate-800 font-medium whitespace-pre-wrap">{formatVal(jawSiswa)}</span>
+                                                                                                        {isEsai ? (
+                                                                                                            <MathEssayAnswerDisplay text={formatVal(jawSiswa)} className="text-slate-800 font-medium" />
+                                                                                                        ) : (
+                                                                                                            <span className="text-slate-800 font-medium whitespace-pre-wrap"><MathText text={formatVal(jawSiswa)} /></span>
+                                                                                                        )}
                                                                                                     </div>
-                                                                                                    <div>
+                                                                                                    <div className="min-w-0">
                                                                                                         <span className="text-slate-500 block mb-1">Kunci:</span>
-                                                                                                        <span className="text-emerald-700 font-medium whitespace-pre-wrap">{formatVal(kunci)}</span>
+                                                                                                        {isEsai ? (
+                                                                                                            <MathEssayAnswerDisplay text={formatVal(kunci)} className="text-emerald-700 font-medium" />
+                                                                                                        ) : (
+                                                                                                            <span className="text-emerald-700 font-medium whitespace-pre-wrap"><MathText text={formatVal(kunci)} /></span>
+                                                                                                        )}
                                                                                                         {isEsai && soal.keywords && (
                                                                                                             <div className="mt-3">
                                                                                                                 <span className="text-slate-500 block mb-1">Kata Kunci:</span>
@@ -2943,6 +2961,47 @@ export default function GuruJadwalCbtPage({ session, onLogout }) {
                                         });
                                     };
 
+                                    const allFilteredSelected = filteredBankSoal.length > 0 && filteredBankSoal.every(item => !!selectedSoalMap[item.id_soal]);
+                                    const someFilteredSelected = filteredBankSoal.length > 0 && filteredBankSoal.some(item => !!selectedSoalMap[item.id_soal]) && !allFilteredSelected;
+                                    const allBankSelected = sharedBankSoal.length > 0 && sharedBankSoal.every(item => !!selectedSoalMap[item.id_soal]);
+                                    const someBankSelected = sharedBankSoal.length > 0 && sharedBankSoal.some(item => !!selectedSoalMap[item.id_soal]) && !allBankSelected;
+
+                                    const toggleSelectAllFiltered = () => {
+                                        if (filteredBankSoal.length === 0) return;
+                                        setSelectedSoalMap(curr => {
+                                            const next = { ...curr };
+                                            if (allFilteredSelected) {
+                                                filteredBankSoal.forEach(item => delete next[item.id_soal]);
+                                            } else {
+                                                filteredBankSoal.forEach(item => {
+                                                    if (!next[item.id_soal]) next[item.id_soal] = 10;
+                                                });
+                                            }
+                                            if (autoDistributeBobot) {
+                                                return computeDistributedBobotMap(Object.keys(next), sharedBankSoal, sesiForm.target_bobot_total, sesiForm.distribusi_paket, sesiForm.jumlah_soal_tampil);
+                                            }
+                                            return next;
+                                        });
+                                    };
+
+                                    const toggleSelectAllBank = () => {
+                                        if (sharedBankSoal.length === 0) return;
+                                        setSelectedSoalMap(curr => {
+                                            const next = { ...curr };
+                                            if (allBankSelected) {
+                                                sharedBankSoal.forEach(item => delete next[item.id_soal]);
+                                            } else {
+                                                sharedBankSoal.forEach(item => {
+                                                    if (!next[item.id_soal]) next[item.id_soal] = 10;
+                                                });
+                                            }
+                                            if (autoDistributeBobot) {
+                                                return computeDistributedBobotMap(Object.keys(next), sharedBankSoal, sesiForm.target_bobot_total, sesiForm.distribusi_paket, sesiForm.jumlah_soal_tampil);
+                                            }
+                                            return next;
+                                        });
+                                    };
+
                                     return (
                                         <div className="mt-6 pt-6 border-t border-border space-y-4">
                                             {/* Panel Pengaturan Total Nilai Sesi & Pembagian Bobot Otomatis */}
@@ -3114,37 +3173,45 @@ export default function GuruJadwalCbtPage({ session, onLogout }) {
                                             )}
 
                                             <div className="space-y-3 mb-3">
-                                                <div className="flex flex-wrap items-center justify-between gap-2">
+                                                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
                                                     <h4 className="text-sm sm:text-base font-semibold text-slate-900">
                                                         Pilih Soal dari Bank Soal ({selectedIds.length} Terpilih)
                                                     </h4>
-                                                    {filteredBankSoal.length > 0 && (
-                                                        <button
-                                                            type="button"
-                                                            onClick={() => {
-                                                                const allFilteredSelected = filteredBankSoal.every(item => !!selectedSoalMap[item.id_soal]);
-                                                                setSelectedSoalMap(curr => {
-                                                                    const next = { ...curr };
-                                                                    if (allFilteredSelected) {
-                                                                        filteredBankSoal.forEach(item => delete next[item.id_soal]);
-                                                                    } else {
-                                                                        filteredBankSoal.forEach(item => {
-                                                                            if (!next[item.id_soal]) next[item.id_soal] = 10;
-                                                                        });
-                                                                    }
-                                                                    if (autoDistributeBobot) {
-                                                                        return computeDistributedBobotMap(Object.keys(next), sharedBankSoal, sesiForm.target_bobot_total, sesiForm.distribusi_paket, sesiForm.jumlah_soal_tampil);
-                                                                    }
-                                                                    return next;
-                                                                });
-                                                            }}
-                                                            className="rounded-xl border border-slate-300 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50 transition"
-                                                        >
-                                                            {filteredBankSoal.every(item => !!selectedSoalMap[item.id_soal])
-                                                                ? 'Batal Pilih Tampilan Ini'
-                                                                : `Pilih Semua Tampilan Ini (${filteredBankSoal.length})`}
-                                                        </button>
-                                                    )}
+                                                    <div className="flex flex-wrap items-center gap-2">
+                                                        {sharedBankSoal.length > 0 && (
+                                                            <label
+                                                                className={`inline-flex items-center gap-2 rounded-xl border px-3 py-1.5 text-xs font-semibold transition cursor-pointer select-none ${
+                                                                    allBankSelected
+                                                                        ? 'border-primary/40 bg-primary/10 text-primary'
+                                                                        : 'border-slate-300 bg-white text-slate-700 hover:bg-slate-50'
+                                                                }`}
+                                                            >
+                                                                <input
+                                                                    id="checkbox-pilih-semua-bank-soal"
+                                                                    type="checkbox"
+                                                                    checked={allBankSelected}
+                                                                    disabled={sharedBankSoalLoading}
+                                                                    ref={(el) => {
+                                                                        if (el) el.indeterminate = someBankSelected;
+                                                                    }}
+                                                                    onChange={toggleSelectAllBank}
+                                                                    className="h-4 w-4 rounded border-slate-300 text-primary focus:ring-primary cursor-pointer"
+                                                                />
+                                                                <span className="whitespace-nowrap">Semua Soal ({sharedBankSoal.length})</span>
+                                                            </label>
+                                                        )}
+                                                        {filteredBankSoal.length > 0 && (
+                                                            <button
+                                                                type="button"
+                                                                onClick={toggleSelectAllFiltered}
+                                                                className="rounded-xl border border-slate-300 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50 transition whitespace-nowrap"
+                                                            >
+                                                                {allFilteredSelected
+                                                                    ? 'Batal Pilih Tampilan Ini'
+                                                                    : `Pilih Semua Tampilan Ini (${filteredBankSoal.length})`}
+                                                            </button>
+                                                        )}
+                                                    </div>
                                                 </div>
 
                                                 {/* Filters — responsive grid (no horizontal modal overflow) */}
@@ -3223,7 +3290,26 @@ export default function GuruJadwalCbtPage({ session, onLogout }) {
                                         <table className="min-w-full text-left text-sm divide-y divide-slate-200">
                                             <thead className="bg-slate-50 sticky top-0 z-10">
                                                 <tr>
-                                                    <th className="px-4 py-3 font-semibold text-slate-600">Pilih</th>
+                                                    <th className="px-4 py-3 font-semibold text-slate-600 whitespace-nowrap">
+                                                        <label
+                                                            className="inline-flex items-center gap-2 cursor-pointer select-none"
+                                                            title={allFilteredSelected ? 'Batalkan pilih semua soal yang tampil' : `Ceklis semua soal yang tampil (${filteredBankSoal.length})`}
+                                                        >
+                                                            <input
+                                                                id="checkbox-header-pilih-semua"
+                                                                type="checkbox"
+                                                                aria-label="Pilih semua soal di tabel"
+                                                                checked={allFilteredSelected}
+                                                                disabled={sharedBankSoalLoading || filteredBankSoal.length === 0}
+                                                                ref={(el) => {
+                                                                    if (el) el.indeterminate = someFilteredSelected;
+                                                                }}
+                                                                onChange={toggleSelectAllFiltered}
+                                                                className="h-4 w-4 rounded border-slate-300 text-primary focus:ring-primary cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
+                                                            />
+                                                            <span>Pilih</span>
+                                                        </label>
+                                                    </th>
                                                     <th className="px-4 py-3 font-semibold text-slate-600">Isi Soal</th>
                                                     <th className="px-4 py-3 font-semibold text-slate-600">Paket</th>
                                                     <th className="px-4 py-3 font-semibold text-slate-600">Level Kognitif</th>
@@ -3258,7 +3344,7 @@ export default function GuruJadwalCbtPage({ session, onLogout }) {
                                                             />
                                                         </td>
                                                         <td className="px-4 py-3 min-w-[280px] max-w-md">
-                                                            <div className="whitespace-pre-wrap break-words text-slate-800 leading-relaxed">{item.isi_soal}</div>
+                                                            <div className="whitespace-pre-wrap break-words text-slate-800 leading-relaxed"><MathText text={item.isi_soal} /></div>
                                                             {(item.gambar_soal || item.audio_soal) && (
                                                                 <div className="mt-2 flex flex-wrap items-center gap-1.5">
                                                                     {item.gambar_soal && (

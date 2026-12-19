@@ -11,6 +11,8 @@ import { ConfirmModal } from '../components/ui/ConfirmModal';
 import ImageLightboxModal from '../components/ui/ImageLightboxModal';
 import { downloadBankSoalTemplateExcel, parseBankSoalExcelRows, extractCellImagesFromXlsxBinary } from '../lib/bankSoalExcel';
 import { BenarSalahEditor, MenjodohkanEditor, PilihanGandaOpsiEditor } from '../components/ui/SoalJenisEditor';
+import MathText from '../components/ui/MathText';
+import { MathFieldHelper } from '../components/ui/MathEquationEditor';
 import {
     JENIS_SOAL_OPTIONS,
     BLOOM_LEVEL_OPTIONS,
@@ -86,6 +88,9 @@ export default function GuruBankSoalPage({ session, onLogout }) {
     const imageInputRef = useRef(null);
     const audioInputRef = useRef(null);
     const formRef = useRef(null);
+    const isiSoalRef = useRef(null);
+    const kunciEsaiRef = useRef(null);
+    const mathStepsRef = useRef(null);
 
     const showSuccessPopup = (title, message, type = null) => {
         const isError = type === 'error' || /gagal|error|kesalahan|peringatan|tidak valid/i.test(String(title || ''));
@@ -185,11 +190,11 @@ export default function GuruBankSoalPage({ session, onLogout }) {
             hapus_audio: false,
             batas_putar_audio: item.batas_putar_audio ? String(item.batas_putar_audio) : '',
             keywords: item.keywords ? item.keywords.join('\n') : '',
-            rule_weight: item.rule_weight || 0.5,
-            lsa_weight: item.lsa_weight || 0.5,
-            use_math: item.math_steps && item.math_steps.length > 0,
+            rule_weight: item.rule_weight ?? 0.5,
+            lsa_weight: item.lsa_weight ?? 0.5,
+            use_math: Boolean(item.math_steps && item.math_steps.length > 0),
             math_steps: item.math_steps ? item.math_steps.join('\n') : '',
-            math_weight: item.math_weight || 0.0,
+            math_weight: item.math_weight ?? 0.0,
             tgate: item.tgate ?? 0,
             required_keywords_count: item.required_keywords_count ?? '',
         });
@@ -697,10 +702,17 @@ export default function GuruBankSoalPage({ session, onLogout }) {
                                 </div>
                             </div>
                         </div>
-                        <label className="min-w-0 space-y-2 text-sm font-medium text-slate-700 md:col-span-2">
-                            <span>Isi Soal</span>
-                            <textarea required rows="4" value={bankForm.isi_soal} onChange={(event) => setBankForm((current) => ({ ...current, isi_soal: event.target.value }))} className="w-full min-w-0 rounded-2xl border border-slate-300 bg-white px-4 py-3 outline-none transition focus:border-slate-900" placeholder="Tulis soal secara lengkap" />
-                        </label>
+                        <div className="min-w-0 space-y-2 text-sm font-medium text-slate-700 md:col-span-2">
+                            <label htmlFor="guru-bank-isi-soal" className="block">Isi Soal</label>
+                            <textarea id="guru-bank-isi-soal" ref={isiSoalRef} required rows="4" value={bankForm.isi_soal} onChange={(event) => setBankForm((current) => ({ ...current, isi_soal: event.target.value }))} className="w-full min-w-0 rounded-2xl border border-slate-300 bg-white px-4 py-3 outline-none transition focus:border-slate-900" placeholder="Tulis soal secara lengkap" />
+                            <MathFieldHelper
+                                value={bankForm.isi_soal}
+                                onChange={(val) => setBankForm((current) => ({ ...current, isi_soal: val }))}
+                                inputRef={isiSoalRef}
+                                wrapDollar={true}
+                                buttonLabel="∑ Sisipkan Rumus MTK"
+                            />
+                        </div>
                         <div className="min-w-0 md:col-span-2 grid grid-cols-1 lg:grid-cols-2 gap-4">
                             {/* Gambar Pendukung (Opsional) */}
                             <div className="min-w-0 rounded-2xl border border-slate-200/80 bg-slate-50/50 p-3.5 sm:p-4 space-y-2.5 text-sm font-medium text-slate-700">
@@ -869,8 +881,8 @@ export default function GuruBankSoalPage({ session, onLogout }) {
                                 />
                             </div>
                         ) : (
-                            <label className="min-w-0 space-y-2 text-sm font-medium text-slate-700 md:col-span-2">
-                                <span>Kunci Jawaban</span>
+                            <div className="min-w-0 space-y-2 text-sm font-medium text-slate-700 md:col-span-2">
+                                <label htmlFor="guru-bank-kunci-jawaban" className="block">Kunci Jawaban</label>
                                 {bankForm.jenis_soal === 'pilihan_ganda_kompleks' ? (
                                     <div className="flex flex-wrap gap-4 pt-2">
                                         {bankForm.opsi_jawaban.filter(Boolean).map((opsi, idx) => (
@@ -882,9 +894,20 @@ export default function GuruBankSoalPage({ session, onLogout }) {
                                         {bankForm.opsi_jawaban.filter(Boolean).length === 0 && <span className="text-xs text-slate-400">Isi opsi jawaban terlebih dahulu.</span>}
                                     </div>
                                 ) : (
-                                    <input required value={bankForm.kunci_jawaban} onChange={(event) => setBankForm((current) => ({ ...current, kunci_jawaban: event.target.value }))} className="w-full min-w-0 rounded-2xl border border-slate-300 bg-white px-4 py-3 outline-none transition focus:border-slate-900" placeholder={bankForm.jenis_soal === 'esai' ? 'Panduan jawaban esai' : 'Harus sama dengan salah satu opsi'} />
+                                    <div>
+                                        <input id="guru-bank-kunci-jawaban" ref={kunciEsaiRef} required value={bankForm.kunci_jawaban} onChange={(event) => setBankForm((current) => ({ ...current, kunci_jawaban: event.target.value }))} className="w-full min-w-0 rounded-2xl border border-slate-300 bg-white px-4 py-3 outline-none transition focus:border-slate-900" placeholder={bankForm.jenis_soal === 'esai' ? 'Panduan jawaban esai' : 'Harus sama dengan salah satu opsi'} />
+                                        {bankForm.jenis_soal === 'esai' && (
+                                            <MathFieldHelper
+                                                value={bankForm.kunci_jawaban}
+                                                onChange={(val) => setBankForm((current) => ({ ...current, kunci_jawaban: val }))}
+                                                inputRef={kunciEsaiRef}
+                                                wrapDollar={true}
+                                                buttonLabel="∑ Rumus Kunci Esai"
+                                            />
+                                        )}
+                                    </div>
                                 )}
-                            </label>
+                            </div>
                         )}
                         {bankForm.jenis_soal === 'esai' && (
                             <>
@@ -924,11 +947,19 @@ export default function GuruBankSoalPage({ session, onLogout }) {
 
                                 {bankForm.use_math && (
                                     <>
-                                        <label className="min-w-0 space-y-2 text-sm font-medium text-slate-700 md:col-span-2">
-                                            <span>Langkah Matematis (Satu persamaan per baris)</span>
-                                            <p className="text-xs font-normal text-slate-500">Contoh: <code>Q = 1000 - 0.5P</code></p>
-                                            <textarea rows="3" value={bankForm.math_steps} onChange={(event) => setBankForm((current) => ({ ...current, math_steps: event.target.value }))} className="w-full min-w-0 rounded-2xl border border-slate-300 bg-white px-4 py-3 outline-none transition focus:border-slate-900" placeholder="Langkah 1&#10;Langkah 2" />
-                                        </label>
+                                        <div className="min-w-0 space-y-2 text-sm font-medium text-slate-700 md:col-span-2">
+                                            <label htmlFor="guru-bank-math-steps" className="block">Langkah Matematis (Satu persamaan per baris)</label>
+                                            <p className="text-xs font-normal text-slate-500">Contoh: <code>Q = 1000 - 0.5P</code> atau gunakan tombol keypad di bawah untuk pecahan/akar/pangkat.</p>
+                                            <textarea id="guru-bank-math-steps" ref={mathStepsRef} rows="3" value={bankForm.math_steps} onChange={(event) => setBankForm((current) => ({ ...current, math_steps: event.target.value }))} className="w-full min-w-0 rounded-2xl border border-slate-300 bg-white px-4 py-3 outline-none transition focus:border-slate-900 font-mono text-xs sm:text-sm" placeholder="Langkah 1&#10;Langkah 2" />
+                                            <MathFieldHelper
+                                                value={bankForm.math_steps}
+                                                onChange={(val) => setBankForm((current) => ({ ...current, math_steps: val }))}
+                                                inputRef={mathStepsRef}
+                                                wrapDollar={false}
+                                                autoMath={true}
+                                                buttonLabel="∑ Keypad Langkah MTK"
+                                            />
+                                        </div>
                                         <label className="min-w-0 space-y-2 text-sm font-medium text-slate-700 md:col-span-2">
                                             <span>Bobot Matematika (SymPy)</span>
                                             <input type="number" step="0.1" min="0" max="1" value={bankForm.math_weight} onChange={(event) => setBankForm((current) => ({ ...current, math_weight: event.target.value }))} className="w-full min-w-0 rounded-2xl border border-slate-300 bg-white px-4 py-3 outline-none transition focus:border-slate-900" />
@@ -1248,8 +1279,8 @@ export default function GuruBankSoalPage({ session, onLogout }) {
                                                             </span>
                                                         )}
                                                     </td>
-                                                    <td className="px-5 py-4 text-slate-800 min-w-[250px]">
-                                                        <p>{item.isi_soal.length > 100 ? item.isi_soal.substring(0, 100) + '...' : item.isi_soal}</p>
+                                                    <td className="px-5 py-4 text-slate-800 min-w-[250px] max-w-md">
+                                                        <div className="line-clamp-3 break-words"><MathText text={item.isi_soal} /></div>
                                                         {(item.gambar_soal || item.audio_soal || countGambarOpsi(item.gambar_opsi) > 0) && (
                                                             <div className="mt-1 flex flex-wrap items-center gap-1.5">
                                                                 {item.gambar_soal && (
@@ -1280,8 +1311,8 @@ export default function GuruBankSoalPage({ session, onLogout }) {
                                                             {formatJenisSoalLabel(item.jenis_soal)}
                                                         </span>
                                                     </td>
-                                                    <td className="px-5 py-4 text-slate-700 font-medium min-w-[200px]">
-                                                        {formatKunciOrJawaban(item.jenis_soal, item.kunci_jawaban)}
+                                                    <td className="px-5 py-4 text-slate-700 font-medium min-w-[200px] max-w-xs">
+                                                        <div className="line-clamp-3 break-words"><MathText text={formatKunciOrJawaban(item.jenis_soal, item.kunci_jawaban)} /></div>
                                                     </td>
                                                     <td className="px-5 py-4 text-right">
                                                         <div className="flex items-center justify-end gap-2">

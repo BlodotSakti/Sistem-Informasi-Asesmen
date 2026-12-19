@@ -23,6 +23,7 @@
         "vitest": "^4.1.8"
     },
     "dependencies": {
+        "katex": "^0.19.1",
         "lucide-react": "^1.23.0",
         "recharts": "^3.8.1",
         "xlsx": "^0.18.5"

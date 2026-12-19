@@ -6,11 +6,14 @@ import AnalisisDiagnostikCard from '../components/ui/AnalisisDiagnostikCard';
 import ImageLightboxModal from '../components/ui/ImageLightboxModal';
 import CbtAudioPlayer from '../components/ui/CbtAudioPlayer';
 import { MenjodohkanReviewList } from '../components/ui/SoalJenisEditor';
+import MathText, { MathEssayAnswerDisplay } from '../components/ui/MathText';
 import { getPgOptionImage, shouldHidePgOptionText, classifySoalStatus, summarizeSoalStatuses } from '../lib/soalHelpers';
 import { siswaNavigation } from './siswa/siswaNavigation';
 import { apiFetch, getMediaUrl } from '../lib/api';
 import { hasActiveSession } from '../lib/session';
 import { PopupModal } from '../components/ui/ConfirmModal';
+
+const isMissedHistoryItem = (item) => (Number(item?.jumlah_dijawab) || 0) === 0 && !item?.submitted_at;
 
 export default function SiswaCbtHistoryPage({ session, onLogout }) {
     const [history, setHistory] = useState([]);
@@ -89,13 +92,19 @@ export default function SiswaCbtHistoryPage({ session, onLogout }) {
     }, [searchTerm, yearFilteredHistory]);
 
     const stats = useMemo(() => {
-        if (yearFilteredHistory.length === 0) return { total: 0, rataRata: 0, tertinggi: 0 };
-        
-        const scores = yearFilteredHistory.map(h => h.total_bobot > 0 ? (h.total_skor / h.total_bobot) * 100 : 0);
+        const completedItems = yearFilteredHistory.filter((h) => !isMissedHistoryItem(h));
+        const missedCount = yearFilteredHistory.length - completedItems.length;
+
+        if (completedItems.length === 0) {
+            return { total: 0, rataRata: 0, tertinggi: 0, terlewat: missedCount };
+        }
+
+        const scores = completedItems.map((h) => (h.total_bobot > 0 ? (h.total_skor / h.total_bobot) * 100 : 0));
         return {
-            total: yearFilteredHistory.length,
+            total: completedItems.length,
             rataRata: Number((scores.reduce((a, b) => a + b, 0) / scores.length).toFixed(2)),
             tertinggi: Number(Math.max(...scores).toFixed(2)),
+            terlewat: missedCount,
         };
     }, [yearFilteredHistory]);
 
@@ -135,11 +144,11 @@ export default function SiswaCbtHistoryPage({ session, onLogout }) {
                 <section className="overflow-hidden rounded-2xl sm:rounded-[2.5rem] border border-[#8A2332]/30 bg-gradient-to-br from-[#8A2332] via-primary to-secondary px-4 py-6 sm:px-8 sm:py-10 shadow-lg backdrop-blur-xl relative">
                     <p className="text-xs uppercase tracking-[0.4em] text-accent font-bold">Riwayat Ujian CBT</p>
                     <h3 className="mt-2 text-2xl sm:text-3xl font-semibold text-[#EEDCC8]">Nilai CBT yang pernah dikerjakan</h3>
-                    <div className="mt-6 grid grid-cols-2 gap-3 sm:gap-4 md:grid-cols-3">
+                    <div className={`mt-6 grid gap-3 sm:gap-4 ${!loading && stats.terlewat > 0 ? 'grid-cols-2 lg:grid-cols-4' : 'grid-cols-1 sm:grid-cols-3'}`}>
                         <StatCard 
                             label="Total CBT" 
                             value={loading ? '...' : stats.total} 
-                            description="Ujian yang pernah dikerjakan" 
+                            description="Ujian yang telah dikerjakan" 
                             tone="blue" 
                             className="!bg-[#EEDCC8] !border-transparent" 
                             icon={
@@ -151,7 +160,7 @@ export default function SiswaCbtHistoryPage({ session, onLogout }) {
                         <StatCard 
                             label="Rata-Rata" 
                             value={loading ? '...' : stats.rataRata} 
-                            description="Nilai rata-rata keseluruhan" 
+                            description="Rata-rata ujian yang dikerjakan" 
                             tone="amber" 
                             className="!bg-[#EEDCC8] !border-transparent" 
                             icon={
@@ -174,6 +183,20 @@ export default function SiswaCbtHistoryPage({ session, onLogout }) {
                                 </svg>
                             }
                         />
+                        {!loading && stats.terlewat > 0 && (
+                            <StatCard
+                                label="Terlewat"
+                                value={stats.terlewat}
+                                description="Ujian tidak dikerjakan (di luar rata-rata)"
+                                tone="error"
+                                className="!bg-[#EEDCC8] !border-transparent"
+                                icon={
+                                    <svg xmlns="http://www.w3.org/2000/svg" className="h-6 w-6" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                                        <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M12 8v4l3 3m6-3a9 9 0 11-18 0 9 9 0 0118 0z" />
+                                    </svg>
+                                }
+                            />
+                        )}
                     </div>
                 </section>
 
@@ -224,7 +247,7 @@ export default function SiswaCbtHistoryPage({ session, onLogout }) {
                             <tbody className="divide-y divide-slate-100 bg-white">
                                 {filteredHistory.map((item, index) => {
                                     const persen = item.total_bobot > 0 ? Number(((item.total_skor / item.total_bobot) * 100).toFixed(2)) : 0;
-                                    const isMissed = item.jumlah_dijawab === 0 && !item.submitted_at;
+                                    const isMissed = isMissedHistoryItem(item);
                                     
                                     return (
                                         <tr key={item.id_sesi} className="align-top hover:bg-slate-50/70">
@@ -535,7 +558,9 @@ export default function SiswaCbtHistoryPage({ session, onLogout }) {
                                                                                 {isCorrect ? '✓ Benar' : isPartial ? '◐ Sebagian Benar' : '✗ Salah'} — {Number(skorDiperoleh).toFixed(2).replace(/\.00$/, '')}/{Number(bobotSoal).toFixed(2).replace(/\.00$/, '')}
                                                                             </span>
                                                                         </div>
-                                                                        <p className="text-sm text-slate-600 mb-3 whitespace-pre-wrap">{item.isi_soal}</p>
+                                                                        <p className="text-sm text-slate-600 mb-3 whitespace-pre-wrap">
+                                                                            <MathText text={item.isi_soal} />
+                                                                        </p>
                                                                         {imgSrc && (
                                                                             <div className="mb-3">
                                                                                 <div className="inline-block max-w-full">
@@ -632,7 +657,9 @@ export default function SiswaCbtHistoryPage({ session, onLogout }) {
                                                                                                         {letter}
                                                                                                     </span>
                                                                                                     {!hideOptionText && (
-                                                                                                        <span className="font-medium break-words">{opsi}</span>
+                                                                                                        <span className="font-medium break-words">
+                                                                                                            <MathText text={opsi} />
+                                                                                                        </span>
                                                                                                     )}
                                                                                                 </div>
                                                                                                 {label && <span className="text-[11px] sm:text-xs font-bold uppercase tracking-wider opacity-80">{label}</span>}
@@ -664,14 +691,18 @@ export default function SiswaCbtHistoryPage({ session, onLogout }) {
                                                                         {/* Essay answers */}
                                                                         {(item.jenis_soal === 'essay' || item.jenis_soal === 'esai') && (
                                                                             <div className={`grid gap-2 text-sm ${reviewData.sesi?.tampilkan_kunci !== false ? 'sm:grid-cols-2' : ''}`}>
-                                                                                <div className="rounded-xl bg-white/80 border border-border px-4 py-2">
+                                                                                <div className="rounded-xl bg-white/80 border border-border px-4 py-2.5">
                                                                                     <span className="font-medium text-slate-500">Jawaban Anda:</span>
-                                                                                    <p className="mt-1 text-slate-700 whitespace-pre-wrap">{jawabanSiswa || <em className="text-slate-400">Tidak dijawab</em>}</p>
+                                                                                    <div className="mt-1.5 text-slate-700">
+                                                                                        <MathEssayAnswerDisplay text={jawabanSiswa} />
+                                                                                    </div>
                                                                                 </div>
                                                                                 {reviewData.sesi?.tampilkan_kunci !== false && (
-                                                                                    <div className="rounded-xl bg-white/80 border border-border px-4 py-2">
+                                                                                    <div className="rounded-xl bg-white/80 border border-border px-4 py-2.5">
                                                                                         <span className="font-medium text-slate-500">Kunci Jawaban:</span>
-                                                                                        <p className="mt-1 text-slate-700 whitespace-pre-wrap">{formatJawaban(item.kunci_jawaban, item.jenis_soal)}</p>
+                                                                                        <div className="mt-1.5 text-slate-700">
+                                                                                            <MathEssayAnswerDisplay text={formatJawaban(item.kunci_jawaban, item.jenis_soal)} />
+                                                                                        </div>
                                                                                     </div>
                                                                                 )}
                                                                             </div>

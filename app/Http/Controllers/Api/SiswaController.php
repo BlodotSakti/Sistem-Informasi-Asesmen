@@ -15,6 +15,7 @@ use App\Models\PercobaanCbt;
 use App\Models\SesiAsesmen;
 use App\Jobs\GenerateAnalisisDiagnostikJob;
 use App\Services\GeminiService;
+use App\Support\MathNormalizer;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
@@ -679,6 +680,7 @@ class SiswaController extends Controller
                 'opsi_jawaban' => $opsiJawaban,
                 'gambar_opsi' => $bankSoal->gambar_opsi,
                 'bobot_nilai' => $detail->bobot_nilai,
+                'has_math_steps' => $bankSoal->jenis_soal === 'esai' && (!empty($bankSoal->math_steps) || (float) ($bankSoal->math_weight ?? 0) > 0),
             ];
         })->values();
 
@@ -851,6 +853,7 @@ class SiswaController extends Controller
         $essayGrades = [];
         $batchItems = [];
         $batchBobotByDetail = [];
+        $batchMathExactFallback = [];
         $apiUrl = config('services.essay_grader.url');
         $apiToken = config('services.essay_grader.token');
         $apiTimeout = (int) config('services.essay_grader.timeout', 30);
@@ -877,16 +880,27 @@ class SiswaController extends Controller
                         ?? $sesi->mataPelajaran?->nama_lengkap
                         ?? $sesi->mataPelajaran?->nama_mapel;
 
-                    $refAnswers = array_values(array_filter(array_map('trim', explode('|', $bankSoal->kunci_jawaban ?? ''))));
+                    $refAnswers = array_values(array_filter(array_map(
+                        static fn ($ref) => MathNormalizer::normalizeForGrader(trim($ref)),
+                        explode('|', $bankSoal->kunci_jawaban ?? '')
+                    )));
                     if (empty($refAnswers)) {
                         $refAnswers = [''];
                     }
 
+                    $normalizedStudentAnswer = MathNormalizer::normalizeForGrader($teksJawaban);
+
                     $batchBobotByDetail[$detail->id_detail] = (float) $detail->bobot_nilai;
+                    $batchMathExactFallback[$detail->id_detail] = MathNormalizer::hasMathNotation($bankSoal->kunci_jawaban)
+                        && in_array(
+                            preg_replace('/\s+/', '', $normalizedStudentAnswer),
+                            array_map(static fn ($r) => preg_replace('/\s+/', '', $r), $refAnswers),
+                            true
+                        );
                     $batchItems[] = [
                         'id' => $detail->id_detail,
                         'subject' => $subjectName,
-                        'student_answer' => $teksJawaban,
+                        'student_answer' => $normalizedStudentAnswer,
                         'reference_answers' => $refAnswers,
                         'keywords' => array_map(function($kw) {
                             $kw = trim($kw);
@@ -927,7 +941,7 @@ class SiswaController extends Controller
                                 }
                             }
                             return [
-                                'equation' => $eq,
+                                'equation' => MathNormalizer::normalizeForGrader($eq),
                                 'weight' => $weight
                             ];
                         }, $bankSoal->math_steps ?? []),
@@ -958,6 +972,9 @@ class SiswaController extends Controller
                         $detailId = $gradeData['id'] ?? ($batchItems[$idx]['id'] ?? null);
                         if ($detailId !== null && isset($batchBobotByDetail[$detailId])) {
                             $scoreRatio = (float) ($gradeData['final_score'] ?? 0);
+                            if ($scoreRatio <= 0 && !empty($batchMathExactFallback[$detailId])) {
+                                $scoreRatio = 100.0;
+                            }
                             $essayGrades[$detailId] = [
                                 'score' => round(($scoreRatio / 100) * $batchBobotByDetail[$detailId], 4),
                                 'is_correct' => $scoreRatio >= 50,
@@ -973,6 +990,9 @@ class SiswaController extends Controller
                             if ($singleRes->successful()) {
                                 $gradeData = $singleRes->json();
                                 $scoreRatio = (float) ($gradeData['final_score'] ?? 0);
+                                if ($scoreRatio <= 0 && !empty($batchMathExactFallback[$detailId])) {
+                                    $scoreRatio = 100.0;
+                                }
                                 $essayGrades[$detailId] = [
                                     'score' => round(($scoreRatio / 100) * $batchBobotByDetail[$detailId], 4),
                                     'is_correct' => $scoreRatio >= 50,

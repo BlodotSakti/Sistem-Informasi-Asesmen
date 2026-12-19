@@ -262,4 +262,116 @@ describe('SiswaCbtHistoryPage', () => {
         expect(screen.getByTestId('review-summary-sebagian')).toHaveTextContent('Sebagian Benar');
         expect(screen.getByTestId('review-summary-salah')).toHaveTextContent('0');
     });
+
+    it('excludes Terlewat sessions from Total CBT and Rata-Rata while displaying Terlewat card and table row', async () => {
+        const { apiFetch } = await import('../../lib/api');
+        apiFetch.mockResolvedValueOnce({
+            tahun_ajaran_options: ['2026/2027'],
+            data: [
+                {
+                    id_sesi: 10,
+                    mata_pelajaran: 'Informatika',
+                    kelas: 'XI 3',
+                    tahun_ajaran: '2026/2027',
+                    tipe_soal: 'UH 1',
+                    jenis_asesmen: 'ujian',
+                    waktu_mulai: '2025-06-01T08:00:00Z',
+                    durasi_menit: 60,
+                    jumlah_soal: 10,
+                    jumlah_dijawab: 10,
+                    jumlah_benar: 9,
+                    total_skor: 90,
+                    total_bobot: 100,
+                    submitted_at: '2025-06-01T09:00:00Z',
+                    has_analisis: true,
+                },
+                {
+                    id_sesi: 11,
+                    mata_pelajaran: 'Biologi',
+                    kelas: 'XI 3',
+                    tahun_ajaran: '2026/2027',
+                    tipe_soal: 'UH 2',
+                    jenis_asesmen: 'ujian',
+                    waktu_mulai: '2025-06-02T08:00:00Z',
+                    durasi_menit: 60,
+                    jumlah_soal: 10,
+                    jumlah_dijawab: 10,
+                    jumlah_benar: 8,
+                    total_skor: 80,
+                    total_bobot: 100,
+                    submitted_at: '2025-06-02T09:00:00Z',
+                    has_analisis: true,
+                },
+                {
+                    id_sesi: 12,
+                    mata_pelajaran: 'Kimia',
+                    kelas: 'XI 3',
+                    tahun_ajaran: '2026/2027',
+                    tipe_soal: 'UH Terlewat',
+                    jenis_asesmen: 'ujian',
+                    waktu_mulai: '2025-06-03T08:00:00Z',
+                    durasi_menit: 60,
+                    jumlah_soal: 10,
+                    jumlah_dijawab: 0,
+                    jumlah_benar: 0,
+                    total_skor: 0,
+                    total_bobot: 100,
+                    submitted_at: null,
+                    has_analisis: false,
+                },
+            ],
+        });
+
+        render(<SiswaCbtHistoryPage session={mockSession} onLogout={() => {}} />);
+
+        await waitFor(() => {
+            expect(screen.getByText('Informatika')).toBeInTheDocument();
+            expect(screen.getByText('Kimia')).toBeInTheDocument();
+        });
+
+        // Total CBT & Rata-Rata hanya dari 2 sesi dikerjakan: (90 + 80) / 2 = 85 (bukan 170 / 3 = 56.67)
+        expect(screen.getByTestId('stat-Total CBT')).toHaveTextContent('Total CBT: 2');
+        expect(screen.getByTestId('stat-Rata-Rata')).toHaveTextContent('Rata-Rata: 85');
+        expect(screen.getByTestId('stat-Tertinggi')).toHaveTextContent('Tertinggi: 90');
+        // Card Terlewat muncul adaptif dengan jumlah 1, dan baris tabel tetap menampilkan badge Terlewat
+        expect(screen.getByTestId('stat-Terlewat')).toHaveTextContent('Terlewat: 1');
+        expect(screen.getByText('Tidak ada review')).toBeInTheDocument();
+    });
+
+    it('handles all-missed history safely without NaN or Infinity', async () => {
+        const { apiFetch } = await import('../../lib/api');
+        apiFetch.mockResolvedValueOnce({
+            tahun_ajaran_options: ['2026/2027'],
+            data: [
+                {
+                    id_sesi: 20,
+                    mata_pelajaran: 'Sejarah',
+                    kelas: 'XI 3',
+                    tahun_ajaran: '2026/2027',
+                    tipe_soal: 'UH 1',
+                    jenis_asesmen: 'ujian',
+                    waktu_mulai: '2025-06-01T08:00:00Z',
+                    durasi_menit: 60,
+                    jumlah_soal: 5,
+                    jumlah_dijawab: 0,
+                    jumlah_benar: 0,
+                    total_skor: 0,
+                    total_bobot: 100,
+                    submitted_at: null,
+                    has_analisis: false,
+                },
+            ],
+        });
+
+        render(<SiswaCbtHistoryPage session={mockSession} onLogout={() => {}} />);
+
+        await waitFor(() => {
+            expect(screen.getByText('Sejarah')).toBeInTheDocument();
+        });
+
+        expect(screen.getByTestId('stat-Total CBT')).toHaveTextContent('Total CBT: 0');
+        expect(screen.getByTestId('stat-Rata-Rata')).toHaveTextContent('Rata-Rata: 0');
+        expect(screen.getByTestId('stat-Tertinggi')).toHaveTextContent('Tertinggi: 0');
+        expect(screen.getByTestId('stat-Terlewat')).toHaveTextContent('Terlewat: 1');
+    });
 });

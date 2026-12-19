@@ -2326,6 +2326,148 @@ class GuruWorkspaceTest extends TestCase
         $this->assertCount(5, $s1Row['urutan_soal']);
     }
 
+    public function test_math_essay_normalizes_for_grader_while_preserving_original_latex_in_database(): void
+    {
+        \Illuminate\Support\Facades\Queue::fake();
+
+        config([
+            'services.essay_grader.url' => 'https://grader.test',
+            'services.essay_grader.token' => 'test-token',
+            'services.essay_grader.timeout' => 10,
+        ]);
+
+        $capturedPayload = null;
+        \Illuminate\Support\Facades\Http::fake([
+            'https://grader.test/grade-batch' => function ($request) use (&$capturedPayload) {
+                $capturedPayload = $request->data();
+                $results = collect($capturedPayload['items'] ?? [])->map(fn ($item) => [
+                    'id' => $item['id'],
+                    'final_score' => 95,
+                ])->all();
+                return \Illuminate\Support\Facades\Http::response(['results' => $results], 200);
+            },
+        ]);
+
+        $guru = $this->makeUser('guru', 'guru_math_essay', 'Guru Matematika', ['nip' => '198801012026019801']);
+        $siswa = $this->makeUser('siswa', 'siswa_math_essay', 'Siswa MTK', ['nisn' => '1000009801']);
+
+        $mapel = MataPelajaran::create(['nama_mapel' => 'Matematika', 'tingkat' => 'XI']);
+        $kelas = Kelas::create([
+            'id_guru_wali' => $guru->guru->id_guru,
+            'nama_kelas' => 'XI MTK 1',
+            'tahun_ajaran' => '2026/2027',
+        ]);
+        PenugasanPembelajaran::create([
+            'id_guru' => $guru->guru->id_guru,
+            'id_kelas' => $kelas->id_kelas,
+            'id_mapel' => $mapel->id_mapel,
+            'tahun_ajaran' => '2026/2027',
+            'is_aktif' => true,
+        ]);
+        KelasSiswa::create([
+            'id_kelas' => $kelas->id_kelas,
+            'id_siswa' => $siswa->siswa->id_siswa,
+            'tahun_ajaran' => '2026/2027',
+            'tanggal_masuk' => now()->toDateString(),
+            'is_aktif' => true,
+        ]);
+
+        $soalMath = \App\Models\BankSoal::create([
+            'id_mapel' => $mapel->id_mapel,
+            'created_by' => $guru->id_pengguna,
+            'topik_materi' => 'Aljabar Linear',
+            'isi_soal' => 'Tentukan nilai $x$ jika $2x + 4 = 10$.',
+            'jenis_soal' => 'esai',
+            'kunci_jawaban' => '$x = \frac{6}{2} = 3$',
+            'level_kognitif' => 'C3',
+            'math_steps' => ['2x = 6', 'x = \frac{6}{2}', 'x = 3'],
+            'math_weight' => 0.7,
+            'rule_weight' => 0.2,
+            'lsa_weight' => 0.1,
+        ]);
+
+        $soalTeori = \App\Models\BankSoal::create([
+            'id_mapel' => $mapel->id_mapel,
+            'created_by' => $guru->id_pengguna,
+            'topik_materi' => 'Teori Bilangan',
+            'isi_soal' => 'Jelaskan pengertian bilangan prima secara singkat.',
+            'jenis_soal' => 'esai',
+            'kunci_jawaban' => 'Bilangan lebih dari satu yang hanya habis dibagi satu dan dirinya sendiri.',
+            'level_kognitif' => 'C2',
+            'math_steps' => [],
+            'math_weight' => 0.0,
+            'rule_weight' => 0.5,
+            'lsa_weight' => 0.5,
+        ]);
+
+        $sesi = \App\Models\SesiAsesmen::create([
+            'id_kelas' => $kelas->id_kelas,
+            'id_mapel' => $mapel->id_mapel,
+            'id_guru' => $guru->guru->id_guru,
+            'jenis_asesmen' => 'ujian',
+            'tipe_soal' => 'Esai Matematika',
+            'durasi_menit' => 60,
+            'waktu_mulai' => now()->subMinutes(10),
+            'waktu_selesai' => now()->addHour(),
+        ]);
+
+        $detMath = \App\Models\DetailSesiSoal::create([
+            'id_sesi' => $sesi->id_sesi,
+            'id_soal' => $soalMath->id_soal,
+            'bobot_nilai' => 50,
+            'urutan_soal' => 1,
+        ]);
+        $detTeori = \App\Models\DetailSesiSoal::create([
+            'id_sesi' => $sesi->id_sesi,
+            'id_soal' => $soalTeori->id_soal,
+            'bobot_nilai' => 50,
+            'urutan_soal' => 2,
+        ]);
+
+        $siswaToken = $this->loginToken('siswa_math_essay');
+
+        // 1. Endpoint CBT mengembalikan has_math_steps=true untuk soal MTK dan false untuk esai teori
+        $cbtRes = $this->withToken($siswaToken)->getJson("/api/siswa/cbt/{$sesi->id_sesi}")->assertOk();
+        $soalById = collect($cbtRes->json('soal'))->keyBy('id_detail');
+        $this->assertTrue($soalById[$detMath->id_detail]['has_math_steps']);
+        $this->assertFalse($soalById[$detTeori->id_detail]['has_math_steps']);
+
+        // 2. Siswa submit jawaban bertahap dengan notasi LaTeX & esai teks biasa
+        $rawMathAnswer = "2x + 4 = 10\n2x = 6\nx = \\frac{6}{2} = 3";
+        $rawTeoriAnswer = 'Bilangan prima hanya memiliki dua faktor yaitu satu dan bilangan itu sendiri.';
+
+        app('auth')->forgetGuards();
+        $this->withToken($siswaToken)->postJson("/api/siswa/cbt/{$sesi->id_sesi}/submit", [
+            'jawaban' => [
+                ['id_detail' => $detMath->id_detail, 'teks_jawaban' => $rawMathAnswer],
+                ['id_detail' => $detTeori->id_detail, 'teks_jawaban' => $rawTeoriAnswer],
+            ],
+        ])->assertOk();
+
+        // 3. Payload yang dikirim ke Essay Grader API sudah ternormalisasi untuk MTK dan utuh untuk teks biasa
+        $this->assertNotNull($capturedPayload);
+        $itemsById = collect($capturedPayload['items'])->keyBy('id');
+
+        $mathPayload = $itemsById[$detMath->id_detail];
+        $this->assertSame("2x + 4 = 10\n2x = 6\nx = 6/2 = 3", $mathPayload['student_answer']);
+        $this->assertSame(['x = 6/2 = 3'], $mathPayload['reference_answers']);
+        $this->assertSame('x = 6/2', $mathPayload['math_steps'][1]['equation']);
+
+        $teoriPayload = $itemsById[$detTeori->id_detail];
+        $this->assertSame($rawTeoriAnswer, $teoriPayload['student_answer']);
+
+        // 4. Jawaban asli LaTeX tetap utuh di DB dan saat Review CBT Siswa untuk dirender KaTeX
+        $savedMath = \App\Models\JawabanSiswa::where('id_detail', $detMath->id_detail)
+            ->where('id_siswa', $siswa->siswa->id_siswa)
+            ->first();
+        $this->assertSame($rawMathAnswer, $savedMath->teks_jawaban);
+
+        app('auth')->forgetGuards();
+        $reviewRes = $this->withToken($siswaToken)->getJson("/api/siswa/cbt/{$sesi->id_sesi}/review")->assertOk();
+        $reviewMath = collect($reviewRes->json('soal'))->firstWhere('id_detail', $detMath->id_detail);
+        $this->assertSame($rawMathAnswer, $reviewMath['jawaban_siswa']);
+    }
+
     protected function loginToken(string $username): string
     {
         return $this->postJson('/api/auth/login', [

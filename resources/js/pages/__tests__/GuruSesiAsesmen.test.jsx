@@ -758,4 +758,69 @@ describe('Guru Bank Soal & Jadwal CBT Pages', () => {
         await userEvent.type(subsetInput, '6');
         expect(screen.getByText(/melebihi total soal yang dipilih \(4\)/i)).toBeInTheDocument();
     });
+
+    it('supports select-all checkboxes in table header and toolbar with indeterminate state and filter awareness', async () => {
+        const fourQuestions = [1, 2, 3, 4].map((num) => ({
+            id_soal: num,
+            id_mapel: 1,
+            isi_soal: num <= 2 ? `Soal Aljabar ${num}` : `Soal Geometri ${num}`,
+            topik_materi: num <= 2 ? 'Aljabar' : 'Geometri',
+            level_kognitif: 'C2',
+            jenis_soal: 'pilihan_ganda',
+            kunci_jawaban: 'A',
+            opsi_jawaban: ['A', 'B'],
+            mata_pelajaran: { nama_mapel: 'Matematika', nama_lengkap: 'Matematika (X)' },
+        }));
+
+        apiFetch.mockImplementation((url) => {
+            if (url === '/api/guru/bank-soal-shared/1') {
+                return Promise.resolve(fourQuestions);
+            }
+            return Promise.resolve({});
+        });
+
+        render(<GuruJadwalCbtPage session={mockSession} onLogout={() => {}} />);
+
+        await userEvent.click(screen.getAllByRole('button', { name: /\+ Buat Jadwal CBT/i })[0]);
+
+        const mapelSelect = screen.getByRole('combobox', { name: /Mata Pelajaran/i });
+        await userEvent.click(mapelSelect);
+        await userEvent.click(screen.getByRole('option', { name: /Matematika \(X\)/i }));
+
+        await waitFor(() => {
+            expect(screen.getByText('Soal Geometri 4')).toBeInTheDocument();
+        });
+
+        // 1. Ceklis kotak "Pilih semua soal di tabel" di header kolom Pilih -> 4 Terpilih
+        const headerCheckbox = screen.getByRole('checkbox', { name: /Pilih semua soal di tabel/i });
+        const allBankCheckbox = screen.getByRole('checkbox', { name: /Semua Soal \(4\)/i });
+
+        expect(headerCheckbox).not.toBeChecked();
+        expect(allBankCheckbox).not.toBeChecked();
+
+        await userEvent.click(headerCheckbox);
+        expect(screen.getByText(/Pilih Soal dari Bank Soal \(4 Terpilih\)/i)).toBeInTheDocument();
+        expect(headerCheckbox).toBeChecked();
+        expect(allBankCheckbox).toBeChecked();
+
+        // 2. Uncheck header checkbox -> 0 Terpilih
+        await userEvent.click(headerCheckbox);
+        expect(screen.getByText(/Pilih Soal dari Bank Soal \(0 Terpilih\)/i)).toBeInTheDocument();
+        expect(headerCheckbox).not.toBeChecked();
+
+        // 3. Filter "Aljabar" (2 soal tampil), ceklis header checkbox -> hanya 2 soal terpilih & allBankCheckbox indeterminate
+        const searchInput = screen.getByPlaceholderText(/Cari isi soal.../i);
+        await userEvent.type(searchInput, 'Aljabar');
+        await userEvent.click(headerCheckbox);
+
+        expect(screen.getByText(/Pilih Soal dari Bank Soal \(2 Terpilih\)/i)).toBeInTheDocument();
+        expect(headerCheckbox).toBeChecked();
+        expect(allBankCheckbox).not.toBeChecked();
+        expect(allBankCheckbox.indeterminate).toBe(true);
+
+        // 4. Ceklis "Semua Soal (4)" walau sedang difilter -> semua 4 soal terpilih
+        await userEvent.click(allBankCheckbox);
+        expect(screen.getByText(/Pilih Soal dari Bank Soal \(4 Terpilih\)/i)).toBeInTheDocument();
+        expect(allBankCheckbox).toBeChecked();
+    });
 });
