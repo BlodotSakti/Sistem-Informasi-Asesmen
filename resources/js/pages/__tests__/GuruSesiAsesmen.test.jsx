@@ -823,4 +823,100 @@ describe('Guru Bank Soal & Jadwal CBT Pages', () => {
         expect(screen.getByText(/Pilih Soal dari Bank Soal \(4 Terpilih\)/i)).toBeInTheDocument();
         expect(allBankCheckbox).toBeChecked();
     });
+
+    it('renders Koreksi Manual and Tanpa Lematisasi badges in the CBT modal question picker', async () => {
+        apiFetch.mockImplementation((url) => {
+            if (url === '/api/guru/bank-soal-shared/1') {
+                return Promise.resolve([
+                    {
+                        id_soal: 501,
+                        id_mapel: 1,
+                        isi_soal: 'Soal esai tenses tanpa lematisasi',
+                        topik_materi: 'Tenses',
+                        level_kognitif: 'C3',
+                        jenis_soal: 'esai',
+                        use_ai_grading: true,
+                        use_lemmatization: false,
+                        kunci_jawaban: 'She went to school.',
+                        mata_pelajaran: { nama_mapel: 'Matematika', nama_lengkap: 'Matematika (X)' },
+                    },
+                    {
+                        id_soal: 502,
+                        id_mapel: 1,
+                        isi_soal: 'Soal esai opini koreksi manual',
+                        topik_materi: 'Opini',
+                        level_kognitif: 'C5',
+                        jenis_soal: 'esai',
+                        use_ai_grading: false,
+                        use_lemmatization: true,
+                        kunci_jawaban: '',
+                        mata_pelajaran: { nama_mapel: 'Matematika', nama_lengkap: 'Matematika (X)' },
+                    },
+                    {
+                        id_soal: 503,
+                        id_mapel: 1,
+                        isi_soal: 'Soal esai AI standar',
+                        topik_materi: 'Konsep',
+                        level_kognitif: 'C2',
+                        jenis_soal: 'esai',
+                        use_ai_grading: true,
+                        use_lemmatization: true,
+                        kunci_jawaban: 'Konsep dasar.',
+                        mata_pelajaran: { nama_mapel: 'Matematika', nama_lengkap: 'Matematika (X)' },
+                    },
+                ]);
+            }
+            return Promise.resolve({});
+        });
+
+        render(<GuruJadwalCbtPage session={mockSession} onLogout={() => {}} />);
+
+        await userEvent.click(screen.getAllByRole('button', { name: /\+ Buat Jadwal CBT/i })[0]);
+
+        const mapelSelect = screen.getByRole('combobox', { name: /Mata Pelajaran/i });
+        await userEvent.click(mapelSelect);
+        await userEvent.click(screen.getByRole('option', { name: /Matematika \(X\)/i }));
+
+        await waitFor(() => {
+            expect(screen.getByText('Soal esai tenses tanpa lematisasi')).toBeInTheDocument();
+        });
+
+        expect(screen.getAllByText(/🔤 Tanpa Lematisasi/i)).toHaveLength(1);
+        expect(screen.getAllByText(/✍️ Koreksi Manual/i)).toHaveLength(1);
+    });
+
+    it('warns before closing Buat Jadwal CBT modal when form has unsaved input and allows continuing or exiting', async () => {
+        render(<GuruJadwalCbtPage session={mockSession} onLogout={() => {}} />);
+
+        // 1. Buka modal tanpa mengubah apa pun -> klik silang langsung menutup tanpa popup
+        await userEvent.click(screen.getAllByRole('button', { name: /\+ Buat Jadwal CBT/i })[0]);
+        expect(screen.getByText('Buat Jadwal Asesmen (CBT)')).toBeInTheDocument();
+
+        await userEvent.click(screen.getByRole('button', { name: /Tutup modal jadwal CBT/i }));
+        expect(screen.queryByTestId('modal-konfirmasi-keluar-jadwal')).not.toBeInTheDocument();
+        expect(screen.queryByText('Buat Jadwal Asesmen (CBT)')).not.toBeInTheDocument();
+
+        // 2. Buka lagi lalu isi Label Ujian -> klik silang memunculkan popup peringatan
+        await userEvent.click(screen.getAllByRole('button', { name: /\+ Buat Jadwal CBT/i })[0]);
+        const labelInput = screen.getByPlaceholderText(/Contoh: Soal UTS Genap/i);
+        await userEvent.type(labelInput, 'UH Jaringan Kelas XI');
+
+        await userEvent.click(screen.getByRole('button', { name: /Tutup modal jadwal CBT/i }));
+        expect(screen.getByTestId('modal-konfirmasi-keluar-jadwal')).toBeInTheDocument();
+        expect(screen.getByText('Pembuatan Jadwal CBT Belum Selesai')).toBeInTheDocument();
+
+        // 3. Pilih "Lanjutkan Membuat Jadwal" -> popup hilang, modal & isian tetap terjaga
+        await userEvent.click(screen.getByTestId('btn-lanjutkan-jadwal'));
+        expect(screen.queryByTestId('modal-konfirmasi-keluar-jadwal')).not.toBeInTheDocument();
+        expect(screen.getByText('Buat Jadwal Asesmen (CBT)')).toBeInTheDocument();
+        expect(labelInput).toHaveValue('UH Jaringan Kelas XI');
+
+        // 4. Klik Batal -> popup muncul lagi -> pilih "Tetap Keluar" -> modal benar-benar tertutup
+        await userEvent.click(screen.getByRole('button', { name: /^Batal$/i }));
+        expect(screen.getByTestId('modal-konfirmasi-keluar-jadwal')).toBeInTheDocument();
+
+        await userEvent.click(screen.getByTestId('btn-tetap-keluar-jadwal'));
+        expect(screen.queryByTestId('modal-konfirmasi-keluar-jadwal')).not.toBeInTheDocument();
+        expect(screen.queryByText('Buat Jadwal Asesmen (CBT)')).not.toBeInTheDocument();
+    });
 });

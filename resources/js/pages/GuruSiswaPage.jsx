@@ -1,7 +1,8 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useMemo } from 'react';
 import DashboardLayout from '../components/layout/DashboardLayout';
 import { guruNavigation } from './guru/guruNavigation';
 import StatCard from '../components/ui/StatCard';
+import FilterSelect from '../components/ui/FilterSelect';
 import { hasActiveSession } from '../lib/session';
 
 function apiBase(path) {
@@ -13,6 +14,8 @@ export default function GuruSiswaPage({ session, onLogout }) {
     const [error, setError] = useState(null);
     const [workspace, setWorkspace] = useState(null);
     const [activeKelasId, setActiveKelasId] = useState(null);
+    const [studentSearch, setStudentSearch] = useState('');
+    const [studentSort, setStudentSort] = useState('name_asc');
 
     useEffect(() => {
         let mounted = true;
@@ -56,6 +59,28 @@ export default function GuruSiswaPage({ session, onLogout }) {
         return () => { mounted = false; };
     }, [session]);
 
+    const { kelas_options = [], students_by_class = {}, teaching_assignments = [] } = workspace || {};
+    const activeKelas = kelas_options.find(k => k.id_kelas === activeKelasId);
+    const activeStudents = students_by_class[activeKelasId] || [];
+
+    const filteredStudents = useMemo(() => {
+        const q = studentSearch.trim().toLowerCase();
+        const filtered = activeStudents.filter((student) => {
+            if (!q) return true;
+            return (
+                String(student.nama_lengkap || '').toLowerCase().includes(q) ||
+                String(student.nisn || '').toLowerCase().includes(q)
+            );
+        });
+        return [...filtered].sort((a, b) => {
+            const nameA = String(a.nama_lengkap || '');
+            const nameB = String(b.nama_lengkap || '');
+            if (studentSort === 'name_desc') return nameB.localeCompare(nameA, 'id');
+            if (studentSort === 'nisn_asc') return String(a.nisn || '').localeCompare(String(b.nisn || ''), 'id', { numeric: true });
+            return nameA.localeCompare(nameB, 'id');
+        });
+    }, [activeStudents, studentSearch, studentSort]);
+
     if (loading) {
         return (
             <DashboardLayout title="Daftar Siswa & Kelas" user={session?.user} navigation={guruNavigation} onLogout={onLogout}>
@@ -81,9 +106,11 @@ export default function GuruSiswaPage({ session, onLogout }) {
         );
     }
 
-    const { kelas_options = [], students_by_class = {}, teaching_assignments = [] } = workspace || {};
-    const activeKelas = kelas_options.find(k => k.id_kelas === activeKelasId);
-    const activeStudents = students_by_class[activeKelasId] || [];
+    const hasActiveStudentFilter = studentSearch.trim() !== '' || studentSort !== 'name_asc';
+    const resetStudentFilters = () => {
+        setStudentSearch('');
+        setStudentSort('name_asc');
+    };
     
     const activeMapel = teaching_assignments
         .filter(a => a.id_kelas === activeKelasId)
@@ -200,14 +227,61 @@ export default function GuruSiswaPage({ session, onLogout }) {
                             </div>
 
                             {/* Students Table */}
-                            <div className="overflow-hidden rounded-3xl border border-border bg-white shadow-sm">
-                                <div className="border-b border-border bg-slate-50 px-6 py-4 flex justify-between items-center">
-                                    <h3 className="font-bold text-slate-900">Daftar Siswa</h3>
-                                    <span className="inline-flex items-center rounded-full bg-primary/10 px-2.5 py-0.5 text-xs font-semibold text-text-primary">
-                                        Total: {activeStudents.length}
-                                    </span>
+                            <div className="overflow-visible rounded-3xl border border-border bg-white shadow-sm">
+                                <div className="border-b border-border bg-slate-50 px-4 sm:px-6 py-4 space-y-3 rounded-t-3xl">
+                                    <div className="flex flex-wrap justify-between items-center gap-2">
+                                        <h3 className="font-bold text-slate-900">Daftar Siswa</h3>
+                                        <div className="flex items-center gap-2">
+                                            <span className="inline-flex items-center rounded-full bg-primary/10 px-2.5 py-0.5 text-xs font-semibold text-text-primary" data-testid="guru-siswa-count">
+                                                {studentSearch.trim()
+                                                    ? `Menampilkan ${filteredStudents.length} dari ${activeStudents.length}`
+                                                    : `Total: ${activeStudents.length}`}
+                                            </span>
+                                            {hasActiveStudentFilter && (
+                                                <button
+                                                    type="button"
+                                                    onClick={resetStudentFilters}
+                                                    data-testid="btn-reset-guru-siswa-filters"
+                                                    className="rounded-full border border-rose-200 bg-rose-50 px-2.5 py-0.5 text-xs font-semibold text-rose-700 hover:bg-rose-100 transition cursor-pointer"
+                                                >
+                                                    ✕ Reset
+                                                </button>
+                                            )}
+                                        </div>
+                                    </div>
+                                    <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-12 sm:items-center">
+                                        <div className="relative sm:col-span-8">
+                                            <div className="pointer-events-none absolute inset-y-0 left-0 flex items-center pl-3">
+                                                <svg xmlns="http://www.w3.org/2000/svg" className="h-4 w-4 text-slate-400" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                                                    <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M21 21l-6-6m2-5a7 7 0 11-14 0 7 7 0 0114 0z" />
+                                                </svg>
+                                            </div>
+                                            <input
+                                                type="text"
+                                                value={studentSearch}
+                                                onChange={(e) => setStudentSearch(e.target.value)}
+                                                placeholder="Cari nama siswa atau NISN..."
+                                                className="w-full rounded-2xl border border-slate-300 bg-white py-2 pl-9 pr-4 text-sm outline-none transition focus:border-primary focus:ring-2 focus:ring-primary/15"
+                                            />
+                                        </div>
+                                        <div className="sm:col-span-4">
+                                            <FilterSelect
+                                                value={studentSort}
+                                                onChange={setStudentSort}
+                                                options={[
+                                                    { value: 'name_asc', label: 'Nama A–Z' },
+                                                    { value: 'name_desc', label: 'Nama Z–A' },
+                                                    { value: 'nisn_asc', label: 'Urut NISN' },
+                                                ]}
+                                                placeholder="Urutkan"
+                                                icon="↕️"
+                                                align="right"
+                                                className="w-full"
+                                            />
+                                        </div>
+                                    </div>
                                 </div>
-                                <p className="text-[11px] sm:text-xs text-slate-500 mb-2 italic flex items-center">
+                                <p className="px-4 sm:px-6 pt-2 text-[11px] sm:text-xs text-slate-500 mb-2 italic flex items-center">
                                     <svg className="w-3 h-3 mr-1" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M8 7h12m0 0l-4-4m4 4l-4 4m0 6H4m0 0l4 4m-4-4l4-4"></path></svg>
                                     Geser tabel ke kanan/kiri untuk melihat detail selengkapnya
                                 </p>
@@ -221,17 +295,17 @@ export default function GuruSiswaPage({ session, onLogout }) {
                                             </tr>
                                         </thead>
                                         <tbody className="divide-y divide-slate-100">
-                                            {activeStudents.map((student, index) => (
+                                            {filteredStudents.map((student, index) => (
                                                 <tr key={student.id_siswa} className="hover:bg-slate-50 transition-colors">
                                                     <td className="px-6 py-4 text-slate-500 font-medium">{index + 1}</td>
                                                     <td className="px-6 py-4 text-slate-900 font-semibold">{student.nama_lengkap}</td>
                                                     <td className="px-6 py-4 text-slate-600 font-mono text-sm">{student.nisn || '-'}</td>
                                                 </tr>
                                             ))}
-                                            {activeStudents.length === 0 && (
+                                            {filteredStudents.length === 0 && (
                                                 <tr>
                                                     <td colSpan="3" className="px-6 py-8 text-center text-slate-500">
-                                                        Belum ada siswa terdaftar di kelas ini.
+                                                        {studentSearch.trim() ? 'Tidak ada siswa yang cocok dengan pencarian.' : 'Belum ada siswa terdaftar di kelas ini.'}
                                                     </td>
                                                 </tr>
                                             )}

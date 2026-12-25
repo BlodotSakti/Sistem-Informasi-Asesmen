@@ -612,6 +612,7 @@ export default function SiswaCbtPage({ session, onLogout, idSesi }) {
                 ? Number(resultData.jumlah_benar_percobaan_ini)
                 : Number(resultData.jumlah_benar || 0));
         const sebagianPercobaanIni = statusSummary.sebagian;
+        const menungguPercobaanIni = statusSummary.menunggu;
         const salahPercobaanIni = hasCompleteDetail
             ? statusSummary.salah
             : Math.max(
@@ -621,6 +622,13 @@ export default function SiswaCbtPage({ session, onLogout, idSesi }) {
                     : Number(resultData.jumlah_salah || 0)) - sebagianPercobaanIni
             );
         const hasSebagianBenar = sebagianPercobaanIni > 0;
+        const hasMenungguKoreksi = menungguPercobaanIni > 0;
+        const summaryCardCount = 4 + (hasSebagianBenar ? 1 : 0) + (hasMenungguKoreksi ? 1 : 0);
+        const summaryGridClass = summaryCardCount >= 6
+            ? 'grid-cols-2 sm:grid-cols-3 lg:grid-cols-6'
+            : summaryCardCount === 5
+                ? 'grid-cols-2 sm:grid-cols-3 lg:grid-cols-5'
+                : 'grid-cols-2 sm:grid-cols-4';
         const nilaiHero = Number(skorPercobaanIni.toFixed(2));
         return (
             <div className="min-h-screen bg-gradient-to-br from-slate-50 to-blue-50 font-sans text-slate-900">
@@ -659,7 +667,13 @@ export default function SiswaCbtPage({ session, onLogout, idSesi }) {
                             </p>
                         )}
 
-                        <div className={`mt-8 grid gap-3 sm:gap-4 ${hasSebagianBenar ? 'grid-cols-2 sm:grid-cols-3 lg:grid-cols-5' : 'grid-cols-2 sm:grid-cols-4'}`}>
+                        {hasMenungguKoreksi && (
+                            <div className="mt-4 rounded-2xl border border-sky-200 bg-sky-50/80 px-4 py-3 text-left text-xs sm:text-sm text-sky-900" data-testid="banner-menunggu-koreksi">
+                                <span className="font-bold">⏳ Menunggu Koreksi Guru:</span> Terdapat <strong>{menungguPercobaanIni} soal esai</strong> yang dikoreksi manual oleh Guru. Skor akhir Anda akan diperbarui otomatis setelah Guru menyelesaikan penilaian dan memvalidasi nilai.
+                            </div>
+                        )}
+
+                        <div className={`mt-8 grid gap-3 sm:gap-4 ${summaryGridClass}`}>
                             <div className="rounded-2xl bg-primary/5 px-4 py-5">
                                 <p className="text-2xl font-bold text-primary">{skorPercobaanIni.toFixed(2)}</p>
                                 <p className="mt-1 text-xs font-medium text-primary">Skor / {resultData.total_bobot}</p>
@@ -674,13 +688,19 @@ export default function SiswaCbtPage({ session, onLogout, idSesi }) {
                                     <p className="mt-1 text-xs font-medium text-amber-700">Sebagian Benar</p>
                                 </div>
                             )}
+                            {hasMenungguKoreksi && (
+                                <div className="rounded-2xl border border-sky-200/80 bg-sky-50 px-4 py-5" data-testid="summary-card-menunggu">
+                                    <p className="text-2xl font-bold text-sky-700">{menungguPercobaanIni}</p>
+                                    <p className="mt-1 text-xs font-medium text-sky-700">Menunggu Koreksi</p>
+                                </div>
+                            )}
                             <div className="rounded-2xl bg-rose-50 px-4 py-5" data-testid="summary-card-salah">
                                 <p className="text-2xl font-bold text-rose-700">{salahPercobaanIni}</p>
                                 <p className="mt-1 text-xs font-medium text-error">Salah</p>
                             </div>
-                            <div className={`rounded-2xl px-4 py-5 ${hasSebagianBenar ? 'col-span-2 sm:col-span-1 bg-slate-100/80' : 'bg-amber-50'}`} data-testid="summary-card-total">
-                                <p className={`text-2xl font-bold ${hasSebagianBenar ? 'text-slate-700' : 'text-amber-700'}`}>{resultData.jumlah_soal}</p>
-                                <p className={`mt-1 text-xs font-medium ${hasSebagianBenar ? 'text-slate-500' : 'text-accent'}`}>Total Soal</p>
+                            <div className={`rounded-2xl px-4 py-5 ${summaryCardCount === 5 ? 'col-span-2 sm:col-span-1 bg-slate-100/80' : summaryCardCount >= 6 ? 'bg-slate-100/80' : 'bg-amber-50'}`} data-testid="summary-card-total">
+                                <p className={`text-2xl font-bold ${summaryCardCount > 4 ? 'text-slate-700' : 'text-amber-700'}`}>{resultData.jumlah_soal}</p>
+                                <p className={`mt-1 text-xs font-medium ${summaryCardCount > 4 ? 'text-slate-500' : 'text-accent'}`}>Total Soal</p>
                             </div>
                         </div>
                     </div>
@@ -705,11 +725,13 @@ export default function SiswaCbtPage({ session, onLogout, idSesi }) {
                             const soalStatus = classifySoalStatus(item);
 
                             return (
-                            <div key={item.id_detail || idx} className={`rounded-2xl border p-5 shadow-sm ${soalStatus === 'benar' ? 'border-emerald-200 bg-emerald-50/40' : soalStatus === 'sebagian' ? 'border-amber-200 bg-amber-50/40' : 'border-rose-200 bg-rose-50/40'}`}>
+                            <div key={item.id_detail || idx} className={`rounded-2xl border p-5 shadow-sm ${soalStatus === 'benar' ? 'border-emerald-200 bg-emerald-50/40' : soalStatus === 'sebagian' ? 'border-amber-200 bg-amber-50/40' : soalStatus === 'menunggu' ? 'border-sky-200 bg-sky-50/40' : 'border-rose-200 bg-rose-50/40'}`}>
                                 <div className="flex flex-wrap items-start justify-between gap-2">
                                     <h3 className="font-semibold text-slate-800">Soal {idx + 1}</h3>
-                                    <span className={`rounded-full px-3 py-1 text-xs font-bold ${soalStatus === 'benar' ? 'bg-emerald-100 text-emerald-700' : soalStatus === 'sebagian' ? 'bg-amber-100 text-amber-800' : 'bg-rose-100 text-rose-700'}`}>
-                                        {soalStatus === 'benar' ? '✓ Benar' : soalStatus === 'sebagian' ? '◐ Sebagian Benar' : '✗ Salah'} — {Number(item.skor_diperoleh).toFixed(2).replace(/\.00$/, '')}/{Number(item.bobot_nilai).toFixed(2).replace(/\.00$/, '')}
+                                    <span className={`rounded-full px-3 py-1 text-xs font-bold ${soalStatus === 'benar' ? 'bg-emerald-100 text-emerald-700' : soalStatus === 'sebagian' ? 'bg-amber-100 text-amber-800' : soalStatus === 'menunggu' ? 'bg-sky-100 text-sky-800' : 'bg-rose-100 text-rose-700'}`}>
+                                        {soalStatus === 'menunggu'
+                                            ? `⏳ Menunggu Koreksi Guru (Bobot ${Number(item.bobot_nilai).toFixed(2).replace(/\.00$/, '')})`
+                                            : `${soalStatus === 'benar' ? '✓ Benar' : soalStatus === 'sebagian' ? '◐ Sebagian Benar' : '✗ Salah'} — ${Number(item.skor_diperoleh).toFixed(2).replace(/\.00$/, '')}/${Number(item.bobot_nilai).toFixed(2).replace(/\.00$/, '')}`}
                                     </span>
                                 </div>
                                 <p className="mt-2 text-sm text-slate-600 whitespace-pre-wrap">
@@ -849,9 +871,15 @@ export default function SiswaCbtPage({ session, onLogout, idSesi }) {
                                         </div>
                                         {resultData.sesi?.tampilkan_kunci !== false && (
                                             <div className="rounded-xl bg-white/80 px-4 py-2.5 border border-border">
-                                                <span className="font-medium text-slate-500">Kunci Jawaban:</span>
+                                                <span className="font-medium text-slate-500">
+                                                    {item.use_ai_grading === false ? 'Panduan Penilaian Guru:' : 'Kunci Jawaban:'}
+                                                </span>
                                                 <div className="mt-1.5 text-slate-800">
-                                                    <MathEssayAnswerDisplay text={formatJawaban(item.kunci_jawaban, item.jenis_soal)} />
+                                                    {item.use_ai_grading === false && !String(item.kunci_jawaban || '').trim() ? (
+                                                        <span className="text-xs italic text-slate-500">Dinilai langsung oleh Guru berdasarkan jawaban uraian Anda.</span>
+                                                    ) : (
+                                                        <MathEssayAnswerDisplay text={formatJawaban(item.kunci_jawaban, item.jenis_soal)} />
+                                                    )}
                                                 </div>
                                             </div>
                                         )}

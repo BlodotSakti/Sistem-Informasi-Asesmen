@@ -527,11 +527,16 @@ export function appendOptionImagesToFormData(formData, jenisSoal, { imageMeta = 
 
 /**
  * Mengklasifikasikan status satu butir jawaban secara konsisten:
+ * - 'menunggu': soal esai mode Koreksi Manual Guru yang belum dinilai/divalidasi
  * - 'benar': skor_diperoleh >= bobot_nilai (skor penuh)
  * - 'sebagian': 0 < skor_diperoleh < bobot_nilai (skor parsial pada Mencocokkan, PGK, Esai)
  * - 'salah': skor_diperoleh <= 0
  */
 export function classifySoalStatus(item) {
+    if (item?.menunggu_koreksi_manual) {
+        return 'menunggu';
+    }
+
     const skor = Number(item?.skor_diperoleh ?? 0);
     const bobot = Number(item?.bobot_nilai ?? 0);
     const eps = 0.005;
@@ -546,15 +551,15 @@ export function classifySoalStatus(item) {
 }
 
 /**
- * Menghitung ringkasan jumlah soal Benar, Sebagian Benar, dan Salah dari daftar detail hasil.
+ * Menghitung ringkasan jumlah soal Benar, Sebagian Benar, Menunggu Koreksi, dan Salah dari daftar detail hasil.
  */
 export function summarizeSoalStatuses(items) {
-    const counts = { benar: 0, sebagian: 0, salah: 0, total: 0 };
+    const counts = { benar: 0, sebagian: 0, salah: 0, menunggu: 0, total: 0 };
     if (!Array.isArray(items)) return counts;
 
     for (const item of items) {
         const status = classifySoalStatus(item);
-        counts[status] += 1;
+        counts[status] = (counts[status] || 0) + 1;
         counts.total += 1;
     }
 

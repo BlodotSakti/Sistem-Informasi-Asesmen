@@ -40,6 +40,7 @@ export default function AdminPenugasanGuruPage({ session, onLogout }) {
         status: 'all',
         tingkat: '',
         tahun_ajaran: '',
+        id_mapel: '',
     });
     const [teachingAssignmentImport, setTeachingAssignmentImport] = useState({ file: null });
     const [isImporting, setIsImporting] = useState(false);
@@ -135,6 +136,10 @@ export default function AdminPenugasanGuruPage({ session, onLogout }) {
                 || (teachingAssignmentFilters.status === 'inactive' && !item.is_aktif);
 
             if (!matchesStatus) return false;
+
+            if (teachingAssignmentFilters.id_mapel && String(item.id_mapel) !== String(teachingAssignmentFilters.id_mapel)) {
+                return false;
+            }
 
             if (teachingAssignmentFilters.tingkat) {
                 const nameUpper = (item.kelas?.nama_kelas || '').toUpperCase();
@@ -627,16 +632,29 @@ export default function AdminPenugasanGuruPage({ session, onLogout }) {
                         </div>
 
                         <div className="overflow-visible rounded-2xl sm:rounded-3xl border border-border bg-white shadow-sm">
-                            <div className="border-b border-border px-4 py-4 sm:px-5">
-                                <h4 className="text-lg font-semibold text-slate-900">Daftar Penugasan Guru-Mapel</h4>
-                                <p className="text-xs sm:text-sm text-slate-500">Penugasan ini menjadi dasar validasi guru saat membuat bank soal dan sesi asesmen.</p>
+                            <div className="border-b border-border px-4 py-4 sm:px-5 flex flex-wrap items-center justify-between gap-2">
+                                <div>
+                                    <h4 className="text-lg font-semibold text-slate-900">Daftar Penugasan Guru-Mapel</h4>
+                                    <p className="text-xs sm:text-sm text-slate-500">Penugasan ini menjadi dasar validasi guru saat membuat bank soal dan sesi asesmen.</p>
+                                </div>
+                                <div className="flex items-center gap-2">
+                                    <span className="rounded-full bg-slate-100 px-3 py-1 text-xs font-semibold text-slate-700" data-testid="penugasan-filter-count">
+                                        {loading ? 'Memuat...' : `${filteredTeachingAssignments.length} data`}
+                                    </span>
+                                    {(teachingAssignmentFilters.search.trim() !== '' || teachingAssignmentFilters.tingkat !== '' || teachingAssignmentFilters.tahun_ajaran !== '' || teachingAssignmentFilters.status !== 'all' || teachingAssignmentFilters.id_mapel !== '') && (
+                                        <button
+                                            type="button"
+                                            data-testid="btn-reset-penugasan-filters"
+                                            onClick={() => setTeachingAssignmentFilters({ search: '', status: 'all', tingkat: '', tahun_ajaran: '', id_mapel: '' })}
+                                            className="rounded-full border border-rose-200 bg-rose-50 px-3 py-1 text-xs font-semibold text-rose-700 hover:bg-rose-100 transition cursor-pointer"
+                                        >
+                                            ✕ Reset Filter
+                                        </button>
+                                    )}
+                                </div>
                             </div>
                             <div className="border-b border-border px-4 py-4 sm:px-5">
                                 <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-12 gap-3 lg:items-end">
-                                    <div className="rounded-2xl bg-slate-50 px-4 py-2.5 text-sm text-slate-600 lg:col-span-2 flex items-center justify-between lg:block">
-                                        <p className="text-xs uppercase tracking-[0.2em] text-slate-500">Total Data</p>
-                                        <p className="lg:mt-1 font-semibold text-slate-900">{loading ? 'Memuat...' : `${filteredTeachingAssignments.length} data`}</p>
-                                    </div>
                                     <label className="min-w-0 space-y-1.5 text-sm font-medium text-slate-700 sm:col-span-2 lg:col-span-4 block">
                                         <span>Cari penugasan</span>
                                         <input
@@ -646,6 +664,21 @@ export default function AdminPenugasanGuruPage({ session, onLogout }) {
                                             placeholder="Nama mapel, kelas, guru, atau tahun ajaran"
                                         />
                                     </label>
+                                    <div className="flex flex-col gap-1.5 lg:col-span-2">
+                                        <span className="text-sm font-medium text-slate-700">Mata Pelajaran</span>
+                                        <FilterSelect
+                                            value={teachingAssignmentFilters.id_mapel}
+                                            onChange={(val) => setTeachingAssignmentFilters((current) => ({ ...current, id_mapel: val }))}
+                                            options={[
+                                                { value: '', label: 'Semua Mapel' },
+                                                ...mapelSelectOptions.map((opt) => ({ value: opt.value, label: opt.label })),
+                                            ]}
+                                            placeholder="Semua Mapel"
+                                            icon="📚"
+                                            align="left"
+                                            className="w-full"
+                                        />
+                                    </div>
                                     <div className="flex flex-col gap-1.5 lg:col-span-2">
                                         <span className="text-sm font-medium text-slate-700">Tingkat Kelas</span>
                                         <FilterSelect

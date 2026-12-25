@@ -10,7 +10,7 @@ import * as XLSX from 'xlsx';
 import { ConfirmModal } from '../components/ui/ConfirmModal';
 import ImageLightboxModal from '../components/ui/ImageLightboxModal';
 import { downloadBankSoalTemplateExcel, parseBankSoalExcelRows, extractCellImagesFromXlsxBinary } from '../lib/bankSoalExcel';
-import { BenarSalahEditor, MenjodohkanEditor, PilihanGandaOpsiEditor } from '../components/ui/SoalJenisEditor';
+import { BenarSalahEditor, MenjodohkanEditor, PilihanGandaOpsiEditor, EssayAiGradingToggle, EssayLemmatizationCheckbox } from '../components/ui/SoalJenisEditor';
 import MathText from '../components/ui/MathText';
 import { MathFieldHelper } from '../components/ui/MathEquationEditor';
 import {
@@ -60,6 +60,8 @@ export default function GuruBankSoalPage({ session, onLogout }) {
         audio_soal_url: '',
         hapus_audio: false,
         batas_putar_audio: '',
+        use_ai_grading: true,
+        use_lemmatization: true,
         keywords: '',
         rule_weight: 0.5,
         lsa_weight: 0.5,
@@ -189,6 +191,8 @@ export default function GuruBankSoalPage({ session, onLogout }) {
             audio_soal_url: getMediaUrl(item.audio_soal_url || item.audio_soal),
             hapus_audio: false,
             batas_putar_audio: item.batas_putar_audio ? String(item.batas_putar_audio) : '',
+            use_ai_grading: item.use_ai_grading !== false,
+            use_lemmatization: item.use_lemmatization !== false,
             keywords: item.keywords ? item.keywords.join('\n') : '',
             rule_weight: item.rule_weight ?? 0.5,
             lsa_weight: item.lsa_weight ?? 0.5,
@@ -241,6 +245,8 @@ export default function GuruBankSoalPage({ session, onLogout }) {
             audio_soal_url: '',
             hapus_audio: false,
             batas_putar_audio: '',
+            use_ai_grading: true,
+            use_lemmatization: true,
             keywords: '',
             rule_weight: 0.5,
             lsa_weight: 0.5,
@@ -390,6 +396,8 @@ export default function GuruBankSoalPage({ session, onLogout }) {
             }
 
             if (bankForm.jenis_soal === 'esai') {
+                formData.append('use_ai_grading', bankForm.use_ai_grading === false ? '0' : '1');
+                formData.append('use_lemmatization', bankForm.use_lemmatization === false ? '0' : '1');
                 const keywordArray = bankForm.keywords.split('\n').map(k => k.trim()).filter(Boolean);
                 keywordArray.forEach(kw => {
                     formData.append('keywords[]', kw);
@@ -882,7 +890,11 @@ export default function GuruBankSoalPage({ session, onLogout }) {
                             </div>
                         ) : (
                             <div className="min-w-0 space-y-2 text-sm font-medium text-slate-700 md:col-span-2">
-                                <label htmlFor="guru-bank-kunci-jawaban" className="block">Kunci Jawaban</label>
+                                <label htmlFor="guru-bank-kunci-jawaban" className="block">
+                                    {bankForm.jenis_soal === 'esai' && bankForm.use_ai_grading === false
+                                        ? 'Kunci / Rubrik Panduan Penilaian Guru (Opsional)'
+                                        : 'Kunci Jawaban'}
+                                </label>
                                 {bankForm.jenis_soal === 'pilihan_ganda_kompleks' ? (
                                     <div className="flex flex-wrap gap-4 pt-2">
                                         {bankForm.opsi_jawaban.filter(Boolean).map((opsi, idx) => (
@@ -895,7 +907,21 @@ export default function GuruBankSoalPage({ session, onLogout }) {
                                     </div>
                                 ) : (
                                     <div>
-                                        <input id="guru-bank-kunci-jawaban" ref={kunciEsaiRef} required value={bankForm.kunci_jawaban} onChange={(event) => setBankForm((current) => ({ ...current, kunci_jawaban: event.target.value }))} className="w-full min-w-0 rounded-2xl border border-slate-300 bg-white px-4 py-3 outline-none transition focus:border-slate-900" placeholder={bankForm.jenis_soal === 'esai' ? 'Panduan jawaban esai' : 'Harus sama dengan salah satu opsi'} />
+                                        <input
+                                            id="guru-bank-kunci-jawaban"
+                                            ref={kunciEsaiRef}
+                                            required={!(bankForm.jenis_soal === 'esai' && bankForm.use_ai_grading === false)}
+                                            value={bankForm.kunci_jawaban}
+                                            onChange={(event) => setBankForm((current) => ({ ...current, kunci_jawaban: event.target.value }))}
+                                            className="w-full min-w-0 rounded-2xl border border-slate-300 bg-white px-4 py-3 outline-none transition focus:border-slate-900"
+                                            placeholder={
+                                                bankForm.jenis_soal === 'esai'
+                                                    ? (bankForm.use_ai_grading === false
+                                                        ? 'Opsional: tulis rubrik/poin penilaian sebagai panduan koreksi manual guru'
+                                                        : 'Panduan jawaban esai')
+                                                    : 'Harus sama dengan salah satu opsi'
+                                            }
+                                        />
                                         {bankForm.jenis_soal === 'esai' && (
                                             <MathFieldHelper
                                                 value={bankForm.kunci_jawaban}
@@ -910,7 +936,17 @@ export default function GuruBankSoalPage({ session, onLogout }) {
                             </div>
                         )}
                         {bankForm.jenis_soal === 'esai' && (
+                            <EssayAiGradingToggle
+                                enabled={bankForm.use_ai_grading !== false}
+                                onChange={(nextVal) => setBankForm((current) => ({ ...current, use_ai_grading: nextVal }))}
+                            />
+                        )}
+                        {bankForm.jenis_soal === 'esai' && bankForm.use_ai_grading !== false && (
                             <>
+                                <EssayLemmatizationCheckbox
+                                    enabled={bankForm.use_lemmatization !== false}
+                                    onChange={(nextVal) => setBankForm((current) => ({ ...current, use_lemmatization: nextVal }))}
+                                />
                                 <label className="min-w-0 space-y-2 text-sm font-medium text-slate-700 md:col-span-2">
                                     <span>Kata Kunci Penilaian AI (Satu per baris)</span>
                                     <p className="text-xs font-normal text-slate-500">Gunakan <code>;</code> untuk memisahkan sinonim. Gunakan <code>**</code> untuk wajib persis. <br/>Contoh: <code>**Soekarno;Bung Karno</code></p>
@@ -1024,11 +1060,12 @@ export default function GuruBankSoalPage({ session, onLogout }) {
                                 </p>
                                 <ul className="list-disc pl-5 space-y-1 leading-relaxed text-slate-600">
                                     <li><strong>Format File:</strong> Gunakan file berformat <code>.xlsx</code> (disarankan menggunakan template resmi dari tombol <strong>Unduh Template</strong>).</li>
-                                    <li><strong>Kolom Wajib:</strong> <code>Mata Pelajaran</code> (harus sesuai dengan mapel yang Anda ampu, misal: <em>Informatika (XI)</em>), <code>Isi Soal</code>, <code>Jenis Soal</code> (<em>Pilihan Ganda</em>, <em>Pilihan Ganda Kompleks</em>, <em>Benar Salah</em>, <em>Mencocokkan</em>, atau <em>Esai</em>), <code>Kunci Jawaban</code> (boleh kosong khusus <em>Mencocokkan</em>), dan <code>Level Kognitif Bloom</code> (<em>C1–C6</em>).</li>
+                                    <li><strong>Kolom Wajib:</strong> <code>Mata Pelajaran</code> (harus sesuai dengan mapel yang Anda ampu, misal: <em>Informatika (XI)</em>), <code>Isi Soal</code>, <code>Jenis Soal</code> (<em>Pilihan Ganda</em>, <em>Pilihan Ganda Kompleks</em>, <em>Benar Salah</em>, <em>Mencocokkan</em>, atau <em>Esai</em>), <code>Kunci Jawaban</code> (boleh kosong khusus <em>Mencocokkan</em> atau <em>Esai Koreksi Manual</em>), dan <code>Level Kognitif Bloom</code> (<em>C1–C6</em>).</li>
                                     <li><strong>Paket Soal (Opsional):</strong> Anda dapat mengisi kolom <code>Paket Soal (Opsional)</code> di Excel (misal: <em>Paket A</em>, <em>Paket B</em>) atau menetapkan nama paket secara langsung pada kolom input di samping sebelum mengklik <strong>Pilih &amp; Import Excel</strong>.</li>
                                     <li><strong>Pilihan Ganda &amp; PG Kompleks:</strong> Isi minimal 2 opsi (<code>Opsi A</code> s/d <code>Opsi E</code>) dan pastikan teks <code>Kunci Jawaban</code> sama persis dengan opsi (pisahkan dengan koma <code>,</code> jika lebih dari satu jawaban benar pada PG Kompleks). Jika opsi hanya berupa gambar tanpa teks, <code>Kunci Jawaban</code> dapat diisi dengan label otomatis (misal <code>Opsi B</code> atau cukup huruf <code>B</code>, dan <code>A, C</code> untuk PG Kompleks).</li>
                                     <li><strong>Soal Benar Salah (Tunggal):</strong> Isi kolom <code>Jenis Soal</code> dengan <em>Benar Salah</em>, kosongkan <code>Opsi A–E</code>, dan isi kolom <code>Kunci Jawaban</code> dengan <code>Benar</code> atau <code>Salah</code>.</li>
                                     <li><strong>Soal Mencocokkan:</strong> Isi kolom <code>Jenis Soal</code> dengan <em>Mencocokkan</em> (atau <em>Menjodohkan</em>), lalu tulis minimal 2 pasangan pada <code>Opsi A</code> s/d <code>Opsi E</code> dengan format <code>Kiri =&gt; Kanan</code> (contoh: <code>CPU =&gt; Pusat pemrosesan data</code>). Kolom <code>Kunci Jawaban</code> boleh dikosongkan karena otomatis terbentuk dari pasangan tersebut. Untuk pengecoh kanan tanpa pasangan kiri, tulis <code>=&gt; Teks Pengecoh</code>.</li>
+                                    <li><strong>Soal Esai (Penilaian AI, Lematisasi, &amp; Koreksi Manual):</strong> Kolom <code>Penilaian AI Esai (Ya/Tidak)</code> bersifat opsional (default <code>Ya</code>). Isi <code>Ya</code> (atau kosongkan) agar esai dikoreksi otomatis menggunakan API AI Scoring, atau isi <code>Tidak</code> / <code>Manual</code> untuk soal opini/uraian terbuka yang ingin dikoreksi manual oleh Guru (kolom <code>Kunci Jawaban</code> boleh diisi rubrik singkat atau dikosongkan). Kolom <code>Lematisasi (Ya/Tidak)</code> juga opsional (default <code>Ya</code>); isi <code>Tidak</code> jika soal bertipe pengecekan tata bahasa (misalnya: tenses) agar imbuhan dan bentuk kata tetap dinilai utuh.</li>
                                     <li><strong>Gambar Pendukung Soal (Opsional):</strong> Pada kolom <code>Gambar Pendukung (Opsional)</code> di baris soal yang diinginkan, klik menu <strong>Insert &rarr; Pictures</strong> di Excel (mendukung <em>Place in Cell</em> maupun <em>Place over Cells</em>).</li>
                                     <li><strong>Gambar Opsi Jawaban (Opsional — PG, PG Kompleks, &amp; Mencocokkan):</strong> Sisipkan gambar via <strong>Insert &rarr; Pictures</strong> tepat pada kolom:
                                         <ul className="list-disc pl-5 mt-1 space-y-0.5 text-slate-600">
@@ -1307,12 +1344,28 @@ export default function GuruBankSoalPage({ session, onLogout }) {
                                                         </span>
                                                     </td>
                                                     <td className="px-5 py-4 text-slate-600 whitespace-nowrap">
-                                                        <span className={`inline-flex items-center px-2.5 py-1 rounded-md border text-[11px] font-semibold ${getJenisSoalBadgeClass(item.jenis_soal)}`}>
-                                                            {formatJenisSoalLabel(item.jenis_soal)}
-                                                        </span>
+                                                        <div className="flex flex-col items-start gap-1">
+                                                            <span className={`inline-flex items-center px-2.5 py-1 rounded-md border text-[11px] font-semibold ${getJenisSoalBadgeClass(item.jenis_soal)}`}>
+                                                                {formatJenisSoalLabel(item.jenis_soal)}
+                                                            </span>
+                                                            {item.jenis_soal === 'esai' && item.use_ai_grading === false && (
+                                                                <span className="inline-flex items-center gap-1 rounded-md border border-amber-200 bg-amber-50 px-2 py-0.5 text-[10px] font-bold text-amber-800">
+                                                                    ✍️ Koreksi Manual
+                                                                </span>
+                                                            )}
+                                                            {item.jenis_soal === 'esai' && item.use_ai_grading !== false && item.use_lemmatization === false && (
+                                                                <span className="inline-flex items-center gap-1 rounded-md border border-sky-200 bg-sky-50 px-2 py-0.5 text-[10px] font-bold text-sky-800">
+                                                                    🔤 Tanpa Lematisasi
+                                                                </span>
+                                                            )}
+                                                        </div>
                                                     </td>
                                                     <td className="px-5 py-4 text-slate-700 font-medium min-w-[200px] max-w-xs">
-                                                        <div className="line-clamp-3 break-words"><MathText text={formatKunciOrJawaban(item.jenis_soal, item.kunci_jawaban)} /></div>
+                                                        {item.jenis_soal === 'esai' && !String(item.kunci_jawaban || '').trim() ? (
+                                                            <span className="text-xs italic text-slate-400">Rubrik manual (kosong)</span>
+                                                        ) : (
+                                                            <div className="line-clamp-3 break-words"><MathText text={formatKunciOrJawaban(item.jenis_soal, item.kunci_jawaban)} /></div>
+                                                        )}
                                                     </td>
                                                     <td className="px-5 py-4 text-right">
                                                         <div className="flex items-center justify-end gap-2">

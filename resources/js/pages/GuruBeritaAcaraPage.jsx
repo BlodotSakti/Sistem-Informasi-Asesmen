@@ -79,6 +79,8 @@ export default function GuruBeritaAcaraPage({ session, onLogout }) {
     const [beritaSearch, setBeritaSearch] = useState('');
     const [editingBeritaId, setEditingBeritaId] = useState(null);
     const [beritaKelasFilter, setBeritaKelasFilter] = useState('');
+    const [beritaMapelFilter, setBeritaMapelFilter] = useState('');
+    const [beritaBulanFilter, setBeritaBulanFilter] = useState('');
     const [pageMap, setPageMap] = useState({});
     const [openBadgeSiswaId, setOpenBadgeSiswaId] = useState(null);
 
@@ -118,11 +120,55 @@ export default function GuruBeritaAcaraPage({ session, onLogout }) {
         return map;
     }, [workspace?.students_by_class]);
 
+    const beritaMapelFilterOptions = useMemo(() => {
+        const map = new Map();
+        (workspace.berita_acara || []).forEach((item) => {
+            const label = item.mata_pelajaran?.nama_lengkap || item.mata_pelajaran?.nama_mapel;
+            if (item.id_mapel && label) map.set(String(item.id_mapel), label);
+        });
+        (workspace.mapel_options || []).forEach((m) => {
+            const label = m.nama_lengkap || m.nama_mapel;
+            if (m.id_mapel && label && !map.has(String(m.id_mapel))) map.set(String(m.id_mapel), label);
+        });
+        return [
+            { value: '', label: 'Semua Mata Pelajaran' },
+            ...Array.from(map.entries())
+                .sort((a, b) => a[1].localeCompare(b[1], 'id'))
+                .map(([value, label]) => ({ value, label })),
+        ];
+    }, [workspace.berita_acara, workspace.mapel_options]);
+
+    const beritaBulanFilterOptions = useMemo(() => {
+        const monthMap = new Map();
+        const formatter = new Intl.DateTimeFormat('id-ID', { month: 'long', year: 'numeric' });
+        (workspace.berita_acara || []).forEach((item) => {
+            if (!item.tanggal) return;
+            const raw = String(item.tanggal).slice(0, 7); // YYYY-MM
+            if (/^\d{4}-\d{2}$/.test(raw) && !monthMap.has(raw)) {
+                const [y, m] = raw.split('-').map(Number);
+                const d = new Date(y, m - 1, 1);
+                monthMap.set(raw, Number.isNaN(d.getTime()) ? raw : formatter.format(d));
+            }
+        });
+        return [
+            { value: '', label: 'Semua Bulan' },
+            ...Array.from(monthMap.entries())
+                .sort((a, b) => b[0].localeCompare(a[0]))
+                .map(([value, label]) => ({ value, label })),
+        ];
+    }, [workspace.berita_acara]);
+
     const beritaRows = useMemo(() => {
         const search = beritaSearch.trim().toLowerCase();
 
         const filtered = (workspace.berita_acara || []).filter((item) => {
             if (beritaKelasFilter && String(item.id_kelas) !== String(beritaKelasFilter)) {
+                return false;
+            }
+            if (beritaMapelFilter && String(item.id_mapel) !== String(beritaMapelFilter)) {
+                return false;
+            }
+            if (beritaBulanFilter && String(item.tanggal || '').slice(0, 7) !== beritaBulanFilter) {
                 return false;
             }
             if (!search) {
@@ -135,6 +181,7 @@ export default function GuruBeritaAcaraPage({ session, onLogout }) {
 
             return [
                 item.kelas?.nama_kelas,
+                item.mata_pelajaran?.nama_lengkap,
                 item.mata_pelajaran?.nama_mapel,
                 item.materi_bahasan,
                 item.evaluasi_kendala,
@@ -147,7 +194,21 @@ export default function GuruBeritaAcaraPage({ session, onLogout }) {
         });
 
         return filtered;
-    }, [beritaSearch, beritaKelasFilter, workspace.berita_acara]);
+    }, [beritaSearch, beritaKelasFilter, beritaMapelFilter, beritaBulanFilter, workspace.berita_acara]);
+
+    const hasActiveBeritaFilters = Boolean(
+        beritaSearch.trim() !== '' ||
+        beritaKelasFilter !== '' ||
+        beritaMapelFilter !== '' ||
+        beritaBulanFilter !== ''
+    );
+
+    const resetBeritaFilters = () => {
+        setBeritaSearch('');
+        setBeritaKelasFilter('');
+        setBeritaMapelFilter('');
+        setBeritaBulanFilter('');
+    };
 
     const groupedBeritaRows = useMemo(() => {
         const groups = {};
@@ -769,17 +830,30 @@ export default function GuruBeritaAcaraPage({ session, onLogout }) {
                 </form>
 
                 <div className="overflow-visible rounded-2xl sm:rounded-3xl border border-border bg-white">
-                    <div className="border-b border-border px-4 py-4 sm:px-5">
-                        <h4 className="text-lg font-semibold text-slate-900">Data Berita Acara</h4>
-                        <p className="text-xs sm:text-sm text-slate-500">Presensi harian dan evaluasi kelas yang sudah tersimpan.</p>
+                    <div className="border-b border-border px-4 py-4 sm:px-5 flex flex-wrap items-center justify-between gap-2">
+                        <div>
+                            <h4 className="text-lg font-semibold text-slate-900">Data Berita Acara</h4>
+                            <p className="text-xs sm:text-sm text-slate-500">Presensi harian dan evaluasi kelas yang sudah tersimpan.</p>
+                        </div>
+                        <div className="flex items-center gap-2">
+                            <span className="rounded-full bg-slate-100 px-3 py-1 text-xs font-semibold text-slate-700" data-testid="berita-filter-count">
+                                {loading ? 'Memuat...' : `${beritaRows.length} data`}
+                            </span>
+                            {hasActiveBeritaFilters && (
+                                <button
+                                    type="button"
+                                    onClick={resetBeritaFilters}
+                                    data-testid="btn-reset-berita-filters"
+                                    className="rounded-full border border-rose-200 bg-rose-50 px-3 py-1 text-xs font-semibold text-rose-700 transition hover:bg-rose-100 cursor-pointer"
+                                >
+                                    ✕ Reset Filter
+                                </button>
+                            )}
+                        </div>
                     </div>
                     <div className="border-b border-border px-4 py-4 sm:px-5">
-                        <div className="flex flex-col md:flex-row md:items-end gap-3">
-                            <div className="rounded-2xl bg-slate-50 px-4 py-2.5 text-sm text-slate-600 shrink-0 flex items-center justify-between md:block">
-                                <p className="text-xs uppercase tracking-[0.2em] text-slate-500">Total Data</p>
-                                <p className="md:mt-1 font-semibold text-slate-900">{loading ? 'Memuat...' : `${beritaRows.length} data`}</p>
-                            </div>
-                            <label className="flex-1 min-w-0 space-y-1.5 text-sm font-medium text-slate-700 block">
+                        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-12 lg:items-end">
+                            <label className="min-w-0 space-y-1.5 text-sm font-medium text-slate-700 block sm:col-span-2 lg:col-span-5">
                                 <span>Cari berita acara</span>
                                 <input
                                     value={beritaSearch}
@@ -788,7 +862,7 @@ export default function GuruBeritaAcaraPage({ session, onLogout }) {
                                     placeholder="Kelas, mapel, topik, evaluasi, atau tanggal"
                                 />
                             </label>
-                            <div className="w-full md:w-56 shrink-0 flex flex-col gap-1.5">
+                            <div className="flex flex-col gap-1.5 lg:col-span-2">
                                 <span className="text-sm font-medium text-slate-700">Filter Kelas</span>
                                 <FilterSelect
                                     value={beritaKelasFilter}
@@ -802,13 +876,34 @@ export default function GuruBeritaAcaraPage({ session, onLogout }) {
                                     ]}
                                     placeholder="Semua Kelas"
                                     icon="🏫"
+                                    align="left"
+                                    className="w-full"
+                                    accentClass="bg-primary border-primary text-white shadow-md shadow-blue-900"
+                                    dropdownAccentClass="bg-primary border-primary text-white shadow-md shadow-blue-900"
+                                />
+                            </div>
+                            <div className="flex flex-col gap-1.5 lg:col-span-3">
+                                <span className="text-sm font-medium text-slate-700">Mata Pelajaran</span>
+                                <FilterSelect
+                                    value={beritaMapelFilter}
+                                    onChange={setBeritaMapelFilter}
+                                    options={beritaMapelFilterOptions}
+                                    placeholder="Semua Mata Pelajaran"
+                                    icon="📚"
+                                    align="left"
+                                    className="w-full"
+                                />
+                            </div>
+                            <div className="flex flex-col gap-1.5 sm:col-span-2 lg:col-span-2">
+                                <span className="text-sm font-medium text-slate-700">Bulan</span>
+                                <FilterSelect
+                                    value={beritaBulanFilter}
+                                    onChange={setBeritaBulanFilter}
+                                    options={beritaBulanFilterOptions}
+                                    placeholder="Semua Bulan"
+                                    icon="🗓️"
                                     align="right"
                                     className="w-full"
-                                    // warna untuk tombol Utama filter aktif
-                                    accentClass="bg-primary border-primary text-white shadow-md shadow-blue-900"
-
-                                    // warna untuk item dropdown yang dipilih
-                                    dropdownAccentClass="bg-primary border-primary text-white shadow-md shadow-blue-900"
                                 />
                             </div>
                         </div>

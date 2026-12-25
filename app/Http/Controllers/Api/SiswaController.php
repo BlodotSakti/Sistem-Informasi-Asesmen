@@ -854,6 +854,7 @@ class SiswaController extends Controller
         $batchItems = [];
         $batchBobotByDetail = [];
         $batchMathExactFallback = [];
+        $hasPendingManualEssay = false;
         $apiUrl = config('services.essay_grader.url');
         $apiToken = config('services.essay_grader.token');
         $apiTimeout = (int) config('services.essay_grader.timeout', 30);
@@ -865,12 +866,18 @@ class SiswaController extends Controller
             $bankSoal = $detail->bankSoal;
             $teksJawaban = $jawab['teks_jawaban'] ?? null;
             
-            if ($bankSoal->jenis_soal === 'esai' && $teksJawaban !== null && $teksJawaban !== '') {
+            if ($bankSoal->jenis_soal === 'esai' && $teksJawaban !== null && trim((string) $teksJawaban) !== '') {
                 $keywords = $bankSoal->keywords ?? [];
-                $essayGrades[$detail->id_detail] = ['score' => 0, 'is_correct' => false];
+                $isManualEssay = $bankSoal->isManualEssayGrading();
+                $essayGrades[$detail->id_detail] = [
+                    'score' => 0,
+                    'is_correct' => false,
+                    'menunggu_koreksi_manual' => $isManualEssay,
+                ];
                 
-                // Cek flag MANUAL_REVIEW
-                if (in_array('MANUAL_REVIEW', $keywords)) {
+                // Lewati pengiriman ke API Scoring AI bila soal esai disetel Koreksi Manual Guru (use_ai_grading = false atau MANUAL_REVIEW)
+                if ($isManualEssay) {
+                    $hasPendingManualEssay = true;
                     continue;
                 }
 
@@ -948,6 +955,7 @@ class SiswaController extends Controller
                         'math_weight' => (float) ($bankSoal->math_weight ?? 0.0),
                         'tgate' => (float) ($bankSoal->tgate ?? 0.0),
                         'required_keywords_count' => !empty($bankSoal->required_keywords_count) ? (int) $bankSoal->required_keywords_count : null,
+                        'use_lemmatization' => (bool) ($bankSoal->use_lemmatization ?? true),
                         'max_score' => (float) $detail->bobot_nilai,
                     ];
                 }
@@ -1028,6 +1036,7 @@ class SiswaController extends Controller
 
                 $isCorrect = false;
                 $skorDiperoleh = 0;
+                $menungguKoreksiManual = false;
 
                 if ($teksJawaban !== null && $teksJawaban !== '') {
                     if ($bankSoal->jenis_soal === 'pilihan_ganda') {
@@ -1049,6 +1058,7 @@ class SiswaController extends Controller
                         if (isset($essayGrades[$detail->id_detail])) {
                             $skorDiperoleh = $essayGrades[$detail->id_detail]['score'];
                             $isCorrect = $essayGrades[$detail->id_detail]['is_correct'];
+                            $menungguKoreksiManual = (bool) ($essayGrades[$detail->id_detail]['menunggu_koreksi_manual'] ?? false);
                         }
                     }
                 }
@@ -1070,6 +1080,8 @@ class SiswaController extends Controller
                     'audio_soal' => str_starts_with((string)$bankSoal->audio_soal, 'data:') ? null : $bankSoal->audio_soal,
                     'batas_putar_audio' => $bankSoal->batas_putar_audio,
                     'jenis_soal' => $bankSoal->jenis_soal,
+                    'use_ai_grading' => $bankSoal->jenis_soal === 'esai' ? !$bankSoal->isManualEssayGrading() : true,
+                    'menunggu_koreksi_manual' => $menungguKoreksiManual,
                     'opsi_jawaban' => $sesi->resolveOpsiForSiswa(
                         $bankSoal,
                         (int) $detail->id_detail,
@@ -1086,7 +1098,8 @@ class SiswaController extends Controller
         });
 
         $jumlahBenar = collect($resultPerSoal)->where('is_correct', true)->count();
-        $jumlahSalah = count($resultPerSoal) - $jumlahBenar;
+        $jumlahMenungguKoreksi = collect($resultPerSoal)->where('menunggu_koreksi_manual', true)->count();
+        $jumlahSalah = max(0, count($resultPerSoal) - $jumlahBenar - $jumlahMenungguKoreksi);
 
         // --- Catat Riwayat Percobaan CBT (Multi-attempt Tracking) ---
         $percobaanKe = $lastAttempt + 1;
@@ -1110,6 +1123,15 @@ class SiswaController extends Controller
         // --- Tandai Permanen Jika Siswa Mengerjakan Melalui Akses Susulan ---
         if ($aksesSusulan && $aksesSusulan->is_aktif) {
             $aksesSusulan->forceFill(['diikuti_pada' => now()])->save();
+        }
+
+        // Jika ada esai mode Koreksi Manual Guru, tandai siswa perlu divalidasi di Detail Sesi Guru
+        if ($hasPendingManualEssay) {
+            \Illuminate\Support\Facades\Cache::put(
+                "analisis_diagnostik_stale:{$id_sesi}:{$siswa->id_siswa}",
+                true,
+                now()->addDays(30)
+            );
         }
 
         // --- Trigger Gemini AI Analisis Diagnostik (Asinkron) ---
@@ -1162,6 +1184,10 @@ class SiswaController extends Controller
                 'audio_soal_url' => $item['audio_soal_url'] ?? $bs?->audio_soal_url,
                 'batas_putar_audio' => $item['batas_putar_audio'] ?? $bs?->batas_putar_audio,
                 'taksonomi_bloom' => $item['taksonomi_bloom'] ?? $bs?->taksonomi_bloom ?? $bs?->level_kognitif,
+                'use_ai_grading' => array_key_exists('use_ai_grading', $item)
+                    ? (bool) $item['use_ai_grading']
+                    : ($bs ? !$bs->isManualEssayGrading() : true),
+                'menunggu_koreksi_manual' => (bool) ($item['menunggu_koreksi_manual'] ?? false),
             ]);
         }, $resultPerSoal);
 
@@ -1175,6 +1201,8 @@ class SiswaController extends Controller
             'jumlah_salah' => $highestAttempt ? $highestAttempt->jumlah_salah : $jumlahSalah,
             'jumlah_benar_percobaan_ini' => $jumlahBenar,
             'jumlah_salah_percobaan_ini' => $jumlahSalah,
+            'jumlah_menunggu_koreksi' => $jumlahMenungguKoreksi,
+            'ada_koreksi_manual' => $hasPendingManualEssay,
             'percobaan_ke' => $percobaanKe,
             'percobaan_tertinggi' => $highestAttempt ? $highestAttempt->percobaan_ke : $percobaanKe,
             'percobaan_dipakai' => $highestAttempt ? $highestAttempt->percobaan_ke : $percobaanKe,
@@ -1560,9 +1588,16 @@ class SiswaController extends Controller
 
         $attemptedDetailsMap = $attemptedDetails->keyBy('id_detail');
 
-        $soalReview = $attemptedDetails->map(function ($detail) use ($sesi, $siswa, $jawaban, &$totalSkor, &$totalBobot) {
+        $metodePenilaian = $sesi->normalizedMetodePenilaian();
+        $highestForReview = $riwayatPercobaanRaw->isNotEmpty()
+            ? PercobaanCbt::selectEffectiveAttempt($riwayatPercobaanRaw, $metodePenilaian)
+            : null;
+        $highestDataByDetail = collect($highestForReview?->data_jawaban ?? [])->keyBy('id_detail');
+
+        $soalReview = $attemptedDetails->map(function ($detail) use ($sesi, $siswa, $jawaban, $highestDataByDetail, &$totalSkor, &$totalBobot) {
             $bankSoal = $detail->bankSoal;
             $answer = $jawaban->get($detail->id_detail);
+            $djAttempt = $highestDataByDetail->get($detail->id_detail);
             $totalBobot += $detail->bobot_nilai;
 
             $skorDiperoleh = $answer ? (float) $answer->skor_diperoleh : 0;
@@ -1577,6 +1612,8 @@ class SiswaController extends Controller
                 'audio_soal_url' => $bankSoal->audio_soal_url,
                 'batas_putar_audio' => $bankSoal->batas_putar_audio,
                 'jenis_soal' => $bankSoal->jenis_soal,
+                'use_ai_grading' => $bankSoal->jenis_soal === 'esai' ? !$bankSoal->isManualEssayGrading() : true,
+                'menunggu_koreksi_manual' => (bool) ($djAttempt['menunggu_koreksi_manual'] ?? false),
                 'taksonomi_bloom' => $bankSoal->taksonomi_bloom ?? $bankSoal->level_kognitif,
                 'opsi_jawaban' => $sesi->resolveOpsiForSiswa($bankSoal, (int) $detail->id_detail, (int) $siswa->id_siswa, 0),
                 'gambar_opsi' => $bankSoal->gambar_opsi,
@@ -1601,15 +1638,12 @@ class SiswaController extends Controller
             ];
         }
 
-        $metodePenilaian = $sesi->normalizedMetodePenilaian();
         $percobaanTertinggi = 1;
-        if ($riwayatPercobaanRaw->isNotEmpty()) {
-            $highest = PercobaanCbt::selectEffectiveAttempt($riwayatPercobaanRaw, $metodePenilaian);
-
-            $totalSkor = (float) $highest->total_skor;
-            $totalBobot = (float) $highest->total_bobot;
-            $jumlahBenar = $highest->jumlah_benar;
-            $percobaanTertinggi = $highest->percobaan_ke;
+        if ($highestForReview) {
+            $totalSkor = (float) $highestForReview->total_skor;
+            $totalBobot = (float) $highestForReview->total_bobot;
+            $jumlahBenar = $highestForReview->jumlah_benar;
+            $percobaanTertinggi = $highestForReview->percobaan_ke;
         } else {
             $jumlahBenar = $soalReview->where('is_correct', true)->count();
         }
@@ -1626,6 +1660,10 @@ class SiswaController extends Controller
                     'audio_soal_url' => $dj['audio_soal_url'] ?? $bs?->audio_soal_url,
                     'batas_putar_audio' => $dj['batas_putar_audio'] ?? $bs?->batas_putar_audio,
                     'taksonomi_bloom' => $dj['taksonomi_bloom'] ?? $bs?->taksonomi_bloom ?? $bs?->level_kognitif,
+                    'use_ai_grading' => array_key_exists('use_ai_grading', $dj)
+                        ? (bool) $dj['use_ai_grading']
+                        : ($bs ? !$bs->isManualEssayGrading() : true),
+                    'menunggu_koreksi_manual' => (bool) ($dj['menunggu_koreksi_manual'] ?? false),
                 ]);
             })->values()->all();
 

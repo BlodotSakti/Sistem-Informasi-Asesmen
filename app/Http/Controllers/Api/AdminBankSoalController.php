@@ -26,7 +26,9 @@ class AdminBankSoalController extends Controller
             'id_mapel' => ['required', 'integer', 'exists:mata_pelajaran,id_mapel'],
             'isi_soal' => ['required', 'string'],
             'jenis_soal' => ['required', 'in:pilihan_ganda,esai,pilihan_ganda_kompleks,benar_salah,menjodohkan'],
-            'kunci_jawaban' => ['required'],
+            'kunci_jawaban' => ['nullable'],
+            'use_ai_grading' => ['nullable'],
+            'use_lemmatization' => ['nullable'],
             'topik_materi' => ['required', 'string', 'max:255'],
             'paket_soal' => ['nullable', 'string', 'max:100'],
             'level_kognitif' => ['required', 'in:C1,C2,C3,C4,C5,C6'],
@@ -88,6 +90,11 @@ class AdminBankSoalController extends Controller
                 foreach ($parsed['errors'] as $err) {
                     $validator->errors()->add('opsi_jawaban', $err);
                 }
+            } elseif ($jenisSoal === 'esai') {
+                $useAiGrading = BankSoal::parseUseAiGrading($request->input('use_ai_grading', true));
+                if ($useAiGrading && trim((string) $request->input('kunci_jawaban', '')) === '') {
+                    $validator->errors()->add('kunci_jawaban', 'Kunci jawaban wajib diisi ketika penilaian AI aktif.');
+                }
             }
         });
 
@@ -104,7 +111,9 @@ class AdminBankSoalController extends Controller
 
         if ($data['jenis_soal'] === 'esai') {
             $cleanOptions = [];
-            $data['kunci_jawaban'] = trim((string) $data['kunci_jawaban']);
+            $data['use_ai_grading'] = BankSoal::parseUseAiGrading($request->input('use_ai_grading', true));
+            $data['use_lemmatization'] = BankSoal::parseUseLemmatization($request->input('use_lemmatization', true));
+            $data['kunci_jawaban'] = trim((string) ($data['kunci_jawaban'] ?? ''));
             $data['keywords'] = array_values(array_filter(array_map('trim', $data['keywords'] ?? [])));
             $data['rule_weight'] = $data['rule_weight'] ?? 0.50;
             $data['lsa_weight'] = $data['lsa_weight'] ?? 0.50;
@@ -113,16 +122,24 @@ class AdminBankSoalController extends Controller
             $data['tgate'] = $data['tgate'] ?? 0.00;
             $data['required_keywords_count'] = !empty($data['required_keywords_count']) ? (int) $data['required_keywords_count'] : null;
         } elseif ($data['jenis_soal'] === 'pilihan_ganda_kompleks') {
+            $data['use_ai_grading'] = true;
+            $data['use_lemmatization'] = true;
             $cleanOptions = collect((array) ($data['opsi_jawaban'] ?? []))->map(fn ($item) => trim((string) $item))->filter()->values()->all();
             $data['kunci_jawaban'] = json_encode(array_values(array_filter(array_map('trim', (array) $data['kunci_jawaban']))));
         } elseif ($data['jenis_soal'] === 'benar_salah') {
+            $data['use_ai_grading'] = true;
+            $data['use_lemmatization'] = true;
             $cleanOptions = ['Benar', 'Salah'];
             $data['kunci_jawaban'] = BankSoal::normalizeBenarSalahValue($data['kunci_jawaban']);
         } elseif ($data['jenis_soal'] === 'menjodohkan') {
+            $data['use_ai_grading'] = true;
+            $data['use_lemmatization'] = true;
             $parsed = BankSoal::normalizeMenjodohkanPayload($data['opsi_jawaban'] ?? [], $data['kunci_jawaban'] ?? []);
             $cleanOptions = $parsed['opsi'];
             $data['kunci_jawaban'] = json_encode($parsed['kunci'], JSON_UNESCAPED_UNICODE);
         } else {
+            $data['use_ai_grading'] = true;
+            $data['use_lemmatization'] = true;
             $cleanOptions = collect((array) ($data['opsi_jawaban'] ?? []))->map(fn ($item) => trim((string) $item))->filter()->values()->all();
             $data['kunci_jawaban'] = trim((string) $data['kunci_jawaban']);
         }
@@ -152,7 +169,9 @@ class AdminBankSoalController extends Controller
             'id_mapel' => ['required', 'integer', 'exists:mata_pelajaran,id_mapel'],
             'isi_soal' => ['required', 'string'],
             'jenis_soal' => ['required', 'in:pilihan_ganda,esai,pilihan_ganda_kompleks,benar_salah,menjodohkan'],
-            'kunci_jawaban' => ['required'],
+            'kunci_jawaban' => ['nullable'],
+            'use_ai_grading' => ['nullable'],
+            'use_lemmatization' => ['nullable'],
             'topik_materi' => ['required', 'string', 'max:255'],
             'paket_soal' => ['nullable', 'string', 'max:100'],
             'level_kognitif' => ['required', 'in:C1,C2,C3,C4,C5,C6'],
@@ -213,6 +232,11 @@ class AdminBankSoalController extends Controller
                 foreach ($parsed['errors'] as $err) {
                     $validator->errors()->add('opsi_jawaban', $err);
                 }
+            } elseif ($jenisSoal === 'esai') {
+                $useAiGrading = BankSoal::parseUseAiGrading($request->input('use_ai_grading', true));
+                if ($useAiGrading && trim((string) $request->input('kunci_jawaban', '')) === '') {
+                    $validator->errors()->add('kunci_jawaban', 'Kunci jawaban wajib diisi ketika penilaian AI aktif.');
+                }
             }
         });
 
@@ -253,7 +277,11 @@ class AdminBankSoalController extends Controller
 
         if ($data['jenis_soal'] === 'esai') {
             $cleanOptions = [];
-            $data['kunci_jawaban'] = trim((string) $data['kunci_jawaban']);
+            $data['use_ai_grading'] = BankSoal::parseUseAiGrading($request->input('use_ai_grading', true));
+            $data['use_lemmatization'] = $request->has('use_lemmatization')
+                ? BankSoal::parseUseLemmatization($request->input('use_lemmatization'))
+                : (bool) ($bankSoal->use_lemmatization ?? true);
+            $data['kunci_jawaban'] = trim((string) ($data['kunci_jawaban'] ?? ''));
             $data['keywords'] = array_values(array_filter(array_map('trim', $data['keywords'] ?? [])));
             $data['rule_weight'] = $data['rule_weight'] ?? 0.50;
             $data['lsa_weight'] = $data['lsa_weight'] ?? 0.50;
@@ -262,16 +290,24 @@ class AdminBankSoalController extends Controller
             $data['tgate'] = $data['tgate'] ?? 0.00;
             $data['required_keywords_count'] = !empty($data['required_keywords_count']) ? (int) $data['required_keywords_count'] : null;
         } elseif ($data['jenis_soal'] === 'pilihan_ganda_kompleks') {
+            $data['use_ai_grading'] = true;
+            $data['use_lemmatization'] = true;
             $cleanOptions = collect((array) ($data['opsi_jawaban'] ?? []))->map(fn ($item) => trim((string) $item))->filter()->values()->all();
             $data['kunci_jawaban'] = json_encode(array_values(array_filter(array_map('trim', (array) $data['kunci_jawaban']))));
         } elseif ($data['jenis_soal'] === 'benar_salah') {
+            $data['use_ai_grading'] = true;
+            $data['use_lemmatization'] = true;
             $cleanOptions = ['Benar', 'Salah'];
             $data['kunci_jawaban'] = BankSoal::normalizeBenarSalahValue($data['kunci_jawaban']);
         } elseif ($data['jenis_soal'] === 'menjodohkan') {
+            $data['use_ai_grading'] = true;
+            $data['use_lemmatization'] = true;
             $parsed = BankSoal::normalizeMenjodohkanPayload($data['opsi_jawaban'] ?? [], $data['kunci_jawaban'] ?? []);
             $cleanOptions = $parsed['opsi'];
             $data['kunci_jawaban'] = json_encode($parsed['kunci'], JSON_UNESCAPED_UNICODE);
         } else {
+            $data['use_ai_grading'] = true;
+            $data['use_lemmatization'] = true;
             $cleanOptions = collect((array) ($data['opsi_jawaban'] ?? []))->map(fn ($item) => trim((string) $item))->filter()->values()->all();
             $data['kunci_jawaban'] = trim((string) $data['kunci_jawaban']);
         }
@@ -320,7 +356,9 @@ class AdminBankSoalController extends Controller
             'soal' => ['required', 'array'],
             'soal.*.isi_soal' => ['required', 'string'],
             'soal.*.jenis_soal' => ['required', 'in:pilihan_ganda,esai,pilihan_ganda_kompleks,benar_salah,menjodohkan'],
-            'soal.*.kunci_jawaban' => ['required'],
+            'soal.*.kunci_jawaban' => ['nullable'],
+            'soal.*.use_ai_grading' => ['nullable'],
+            'soal.*.use_lemmatization' => ['nullable'],
             'soal.*.topik_materi' => ['required', 'string', 'max:255'],
             'soal.*.paket_soal' => ['nullable', 'string', 'max:100'],
             'soal.*.level_kognitif' => ['required', 'in:C1,C2,C3,C4,C5,C6'],
@@ -366,7 +404,15 @@ class AdminBankSoalController extends Controller
 
             if ($soal['jenis_soal'] === 'esai') {
                 $soal['opsi_jawaban'] = [];
+                $soal['use_ai_grading'] = BankSoal::parseUseAiGrading($soal['use_ai_grading'] ?? true);
+                $soal['use_lemmatization'] = BankSoal::parseUseLemmatization($soal['use_lemmatization'] ?? true);
+                $soal['kunci_jawaban'] = trim((string) ($soal['kunci_jawaban'] ?? ''));
+                if ($soal['use_ai_grading'] && $soal['kunci_jawaban'] === '') {
+                    $errors[] = "Baris " . ($index + 2) . ": Kunci jawaban wajib diisi untuk soal Esai dengan penilaian AI aktif.";
+                }
             } elseif ($soal['jenis_soal'] === 'benar_salah') {
+                $soal['use_ai_grading'] = true;
+                $soal['use_lemmatization'] = true;
                 $normalizedBs = BankSoal::normalizeBenarSalahValue($soal['kunci_jawaban']);
                 if ($normalizedBs === null) {
                     $errors[] = "Baris " . ($index + 2) . ": Kunci soal Benar/Salah harus 'Benar' atau 'Salah'.";
@@ -375,6 +421,8 @@ class AdminBankSoalController extends Controller
                     $soal['kunci_jawaban'] = $normalizedBs;
                 }
             } elseif ($soal['jenis_soal'] === 'menjodohkan') {
+                $soal['use_ai_grading'] = true;
+                $soal['use_lemmatization'] = true;
                 $parsed = BankSoal::normalizeMenjodohkanPayload($soal['opsi_jawaban'] ?? [], $soal['kunci_jawaban'] ?? []);
                 if (!empty($parsed['errors'])) {
                     foreach ($parsed['errors'] as $err) {
@@ -388,6 +436,8 @@ class AdminBankSoalController extends Controller
                     $errors = array_merge($errors, $validatedImg['errors']);
                 }
             } else {
+                $soal['use_ai_grading'] = true;
+                $soal['use_lemmatization'] = true;
                 $opsiJawaban = collect((array) ($soal['opsi_jawaban'] ?? []))->map(fn($val) => trim((string) $val));
 
                 if ($soal['jenis_soal'] === 'pilihan_ganda_kompleks') {

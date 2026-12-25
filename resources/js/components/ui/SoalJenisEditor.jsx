@@ -721,3 +721,130 @@ export function MenjodohkanEditor({
         </div>
     );
 }
+
+/**
+ * Toggle responsif untuk mengaktifkan / menonaktifkan penilaian esai otomatis menggunakan API AI Scoring.
+ * Diletakkan tepat di bawah kolom Kunci Jawaban khusus soal Esai (Bank Soal Admin & Guru).
+ */
+export function EssayAiGradingToggle({ enabled = true, onChange }) {
+    const isAiEnabled = enabled !== false;
+
+    return (
+        <div
+            className={`min-w-0 md:col-span-2 rounded-2xl border p-4 transition-colors ${
+                isAiEnabled
+                    ? 'border-indigo-200/90 bg-indigo-50/40'
+                    : 'border-amber-300/90 bg-amber-50/60'
+            }`}
+        >
+            <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+                <div className="min-w-0 space-y-1">
+                    <div className="flex flex-wrap items-center gap-2">
+                        <span className="text-sm font-bold text-slate-800">
+                            Penilaian Otomatis Esai (AI Scoring API)
+                        </span>
+                        <span
+                            className={`inline-flex items-center gap-1 rounded-full border px-2.5 py-0.5 text-[11px] font-bold ${
+                                isAiEnabled
+                                    ? 'border-emerald-200 bg-emerald-100 text-emerald-800'
+                                    : 'border-amber-300 bg-amber-100 text-amber-800'
+                            }`}
+                        >
+                            {isAiEnabled ? '🤖 AI Aktif' : '✍️ Koreksi Manual Guru'}
+                        </span>
+                    </div>
+                    <p className="text-xs font-normal leading-relaxed text-slate-600">
+                        {isAiEnabled ? (
+                            <>
+                                <strong>Aktif:</strong> Jawaban esai siswa akan dikoreksi otomatis oleh API AI Scoring berdasarkan Kunci Jawaban, Kata Kunci, LSA, dan/atau Langkah Matematis (SymPy). Guru tetap dapat mengubah nilai secara manual di Detail Sesi CBT.
+                            </>
+                        ) : (
+                            <>
+                                <strong>Nonaktif (Koreksi Manual):</strong> Jawaban esai <strong>tidak dikirim</strong> ke API AI Scoring — cocok untuk soal opini atau uraian terbuka dengan jawaban luas dan beragam. Skor awal berstatus <strong>Menunggu Koreksi Guru</strong> hingga Guru memberikan nilai dan mengklik <strong>Validasi Nilai</strong> di Detail Sesi CBT.
+                            </>
+                        )}
+                    </p>
+                </div>
+
+                <button
+                    type="button"
+                    role="switch"
+                    aria-checked={isAiEnabled}
+                    aria-label="Penilaian Otomatis Esai (AI Scoring API)"
+                    data-testid="toggle-essay-ai-grading"
+                    onClick={() => onChange(!isAiEnabled)}
+                    className={`inline-flex shrink-0 items-center justify-between gap-2.5 self-start sm:self-center rounded-full border px-3 py-1.5 text-xs font-bold transition cursor-pointer ${
+                        isAiEnabled
+                            ? 'border-indigo-300 bg-indigo-600 text-white hover:bg-indigo-700'
+                            : 'border-slate-300 bg-white text-slate-700 hover:bg-slate-50'
+                    }`}
+                >
+                    <span>{isAiEnabled ? 'Aktif' : 'Nonaktif'}</span>
+                    <span
+                        className={`relative inline-flex h-5 w-9 shrink-0 items-center rounded-full transition-colors ${
+                            isAiEnabled ? 'bg-white/30' : 'bg-slate-300'
+                        }`}
+                    >
+                        <span
+                            className={`inline-block h-3.5 w-3.5 transform rounded-full bg-white shadow-xs transition-transform ${
+                                isAiEnabled ? 'translate-x-4.5' : 'translate-x-1'
+                            }`}
+                        />
+                    </span>
+                </button>
+            </div>
+        </div>
+    );
+}
+
+/**
+ * Checkbox responsif untuk mengaktifkan / menonaktifkan tahap lematisasi pada preprocessing API AI Scoring Esai.
+ * Diletakkan tepat di bawah panel Penilaian Otomatis Esai (AI Scoring API) dan hanya muncul saat AI aktif.
+ */
+export function EssayLemmatizationCheckbox({ enabled = true, onChange }) {
+    const isLemmatizationEnabled = enabled !== false;
+
+    return (
+        <div
+            className={`min-w-0 md:col-span-2 rounded-2xl border p-4 transition-colors ${
+                isLemmatizationEnabled
+                    ? 'border-slate-200 bg-slate-50/80'
+                    : 'border-sky-300/90 bg-sky-50/70'
+            }`}
+        >
+            <label className="flex items-start gap-3 cursor-pointer">
+                <input
+                    type="checkbox"
+                    checked={isLemmatizationEnabled}
+                    onChange={(e) => onChange(e.target.checked)}
+                    data-testid="checkbox-essay-lemmatization"
+                    className="mt-0.5 h-5 w-5 shrink-0 rounded border-slate-300 text-primary focus:ring-primary cursor-pointer"
+                />
+                <div className="min-w-0 flex-1 space-y-1">
+                    <div className="flex flex-wrap items-center gap-2">
+                        <span className="text-sm font-bold text-slate-800">
+                            Aktifkan Lematisasi (Tahap Preprocessing AI)
+                        </span>
+                        <span
+                            className={`inline-flex items-center gap-1 rounded-full border px-2.5 py-0.5 text-[11px] font-bold ${
+                                isLemmatizationEnabled
+                                    ? 'border-emerald-200 bg-emerald-100 text-emerald-800'
+                                    : 'border-sky-300 bg-sky-100 text-sky-800'
+                            }`}
+                        >
+                            {isLemmatizationEnabled ? '✓ Lematisasi Aktif' : '🔤 Tanpa Lematisasi'}
+                        </span>
+                    </div>
+                    <p className="text-xs font-normal leading-relaxed text-slate-600">
+                        {isLemmatizationEnabled
+                            ? 'Kata berimbuhan atau variasi bentuk kata diubah ke kata dasarnya sebelum dicocokkan oleh API AI (cocok untuk penilaian pemahaman konsep umum).'
+                            : 'Bentuk kata, imbuhan, dan variasi tenses dipertahankan utuh apa adanya saat dikoreksi oleh API AI.'}
+                    </p>
+                    <p className="rounded-xl border border-amber-200/80 bg-amber-50/80 px-3 py-1.5 text-xs font-medium text-amber-900">
+                        <span className="font-bold">Catatan:</span> Jika soal bertipe pengecekan tata bahasa (misalnya: tenses), silahkan dinonaktifkan.
+                    </p>
+                </div>
+            </label>
+        </div>
+    );
+}

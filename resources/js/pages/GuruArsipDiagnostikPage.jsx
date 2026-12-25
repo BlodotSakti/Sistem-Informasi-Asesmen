@@ -11,8 +11,10 @@ export default function GuruArsipDiagnostikPage({ session, onLogout }) {
     const [loading, setLoading] = useState(true);
     const [searchQuery, setSearchQuery] = useState('');
     const [kelasFilter, setKelasFilter] = useState('all');
+    const [mapelFilter, setMapelFilter] = useState('all');
     const [tipeSoalFilter, setTipeSoalFilter] = useState('all');
     const [kelasOptions, setKelasOptions] = useState([]);
+    const [mapelOptions, setMapelOptions] = useState([]);
     const [tipeSoalOptions, setTipeSoalOptions] = useState([]);
     const [currentPage, setCurrentPage] = useState(1);
     const [error, setError] = useState('');
@@ -24,6 +26,7 @@ export default function GuruArsipDiagnostikPage({ session, onLogout }) {
                 const response = await apiFetch('/api/guru/workspace-data', session);
                 if (mounted && response) {
                     if (response.kelas_options) setKelasOptions(response.kelas_options);
+                    if (response.mapel_options) setMapelOptions(response.mapel_options);
                     if (response.tipe_soal_options) setTipeSoalOptions(response.tipe_soal_options);
                 }
             } catch (err) {
@@ -34,7 +37,7 @@ export default function GuruArsipDiagnostikPage({ session, onLogout }) {
         return () => { mounted = false; };
     }, [session]);
 
-    const fetchDiagnostics = useCallback(async (page, search, kelas, tipeSoal) => {
+    const fetchDiagnostics = useCallback(async (page, search, kelas, mapel, tipeSoal) => {
         try {
             setLoading(true);
             setError('');
@@ -45,6 +48,9 @@ export default function GuruArsipDiagnostikPage({ session, onLogout }) {
             }
             if (kelas && kelas !== 'all') {
                 params.append('id_kelas', kelas);
+            }
+            if (mapel && mapel !== 'all') {
+                params.append('id_mapel', mapel);
             }
             if (tipeSoal && tipeSoal !== 'all') {
                 params.append('tipe_soal', tipeSoal);
@@ -63,61 +69,62 @@ export default function GuruArsipDiagnostikPage({ session, onLogout }) {
     useEffect(() => {
         const timer = setTimeout(() => {
             setCurrentPage(1);
-            fetchDiagnostics(1, searchQuery, kelasFilter, tipeSoalFilter);
+            fetchDiagnostics(1, searchQuery, kelasFilter, mapelFilter, tipeSoalFilter);
         }, 300); // 300ms debounce untuk rasa pencarian lebih instan
 
         return () => clearTimeout(timer);
-    }, [searchQuery, kelasFilter, tipeSoalFilter, fetchDiagnostics]);
+    }, [searchQuery, kelasFilter, mapelFilter, tipeSoalFilter, fetchDiagnostics]);
 
     const handlePageChange = (newPage) => {
         if (newPage >= 1 && newPage <= diagnostics.last_page) {
             setCurrentPage(newPage);
-            fetchDiagnostics(newPage, searchQuery, kelasFilter, tipeSoalFilter);
+            fetchDiagnostics(newPage, searchQuery, kelasFilter, mapelFilter, tipeSoalFilter);
         }
+    };
+
+    const hasActiveFilters = Boolean(
+        searchQuery.trim() !== '' ||
+        kelasFilter !== 'all' ||
+        mapelFilter !== 'all' ||
+        tipeSoalFilter !== 'all'
+    );
+
+    const resetFilters = () => {
+        setSearchQuery('');
+        setKelasFilter('all');
+        setMapelFilter('all');
+        setTipeSoalFilter('all');
     };
 
     return (
         <DashboardLayout title="Arsip Laporan Diagnostik" user={session?.user} navigation={guruNavigation} onLogout={onLogout} profileHref="/guru/profil">
             <div className="space-y-6">
-                <div className="flex flex-col xl:flex-row xl:items-center justify-between gap-4">
-                    <div>
-                        <button onClick={() => window.location.href = '/guru/analitik'} className="flex items-center gap-2 text-sm font-medium text-slate-500 hover:text-slate-900 transition mb-2">
-                            <svg xmlns="http://www.w3.org/2000/svg" className="h-4 w-4" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M10 19l-7-7m0 0l7-7m-7 7h18" /></svg>
-                            Kembali ke Analitik
-                        </button>
-                        <h2 className="text-2xl sm:text-3xl font-extrabold tracking-tight text-slate-900">Arsip Laporan Diagnostik</h2>
-                        <p className="mt-1 text-slate-500">Telusuri dan kelola seluruh riwayat analisis diagnostik AI siswa.</p>
+                <div className="space-y-4">
+                    <div className="flex flex-wrap items-end justify-between gap-3">
+                        <div>
+                            <button onClick={() => window.location.href = '/guru/analitik'} className="flex items-center gap-2 text-sm font-medium text-slate-500 hover:text-slate-900 transition mb-2">
+                                <svg xmlns="http://www.w3.org/2000/svg" className="h-4 w-4" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M10 19l-7-7m0 0l7-7m-7 7h18" /></svg>
+                                Kembali ke Analitik
+                            </button>
+                            <h2 className="text-2xl sm:text-3xl font-extrabold tracking-tight text-slate-900">Arsip Laporan Diagnostik</h2>
+                            <p className="mt-1 text-slate-500">Telusuri dan kelola seluruh riwayat analisis diagnostik AI siswa.</p>
+                        </div>
+                        {hasActiveFilters && (
+                            <button
+                                type="button"
+                                onClick={resetFilters}
+                                data-testid="btn-reset-arsip-filters"
+                                className="rounded-full border border-rose-200 bg-rose-50 px-3.5 py-1.5 text-xs font-semibold text-rose-700 hover:bg-rose-100 transition cursor-pointer"
+                            >
+                                ✕ Reset Filter
+                            </button>
+                        )}
                     </div>
 
-                    <div className="flex flex-col sm:flex-row gap-3 w-full lg:w-auto shrink-0">
-                        <FilterSelect
-                            value={tipeSoalFilter}
-                            onChange={setTipeSoalFilter}
-                            options={[
-                                { value: 'all', label: 'Semua Tipe Soal' },
-                                ...tipeSoalOptions.map((tipe) => ({ value: tipe, label: tipe }))
-                            ]}
-                            placeholder="Semua Tipe Soal"
-                            icon="📝"
-                        />
-                        <FilterSelect
-                            value={kelasFilter}
-                            onChange={setKelasFilter}
-                            options={[
-                                { value: 'all', label: 'Semua Kelas' },
-                                ...kelasOptions.map((k) => ({ value: k.id_kelas, label: `${k.nama_kelas}${k.is_wali_kelas ? ' (Wali Kelas)' : ''}` }))
-                            ]}
-                            placeholder="Semua Kelas"
-                            icon="🏫"
-                            // warna untuk tombol Utama filter aktif
-                            accentClass="bg-accent border-accent text-white shadow-md shadow-gold-900"
-
-                            // warna untuk item dropdown yang dipilih
-                            dropdownAccentClass="bg-accent border-accent text-white shadow-md shadow-gold-900"
-                        />
-                        <div className="relative w-full sm:w-80">
+                    <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-12 lg:items-center rounded-2xl sm:rounded-3xl border border-border bg-white p-4 shadow-sm">
+                        <div className="relative sm:col-span-2 lg:col-span-4">
                             <div className="absolute inset-y-0 left-0 pl-3 flex items-center pointer-events-none">
-                                <svg className="h-5 w-5 text-slate-400" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                                <svg className="h-4 w-4 text-slate-400" fill="none" viewBox="0 0 24 24" stroke="currentColor">
                                     <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M21 21l-6-6m2-5a7 7 0 11-14 0 7 7 0 0114 0z" />
                                 </svg>
                             </div>
@@ -126,7 +133,49 @@ export default function GuruArsipDiagnostikPage({ session, onLogout }) {
                                 placeholder="Cari nama siswa..."
                                 value={searchQuery}
                                 onChange={(e) => setSearchQuery(e.target.value)}
-                                className="w-full pl-10 pr-4 py-3 rounded-2xl border border-slate-300 bg-white text-sm outline-none focus:border-primary focus:ring-4 focus:ring-primary/10 transition-all shadow-sm"
+                                className="w-full pl-9 pr-4 py-2.5 rounded-2xl border border-slate-300 bg-white text-sm outline-none focus:border-primary focus:ring-4 focus:ring-primary/10 transition-all"
+                            />
+                        </div>
+                        <div className="lg:col-span-3">
+                            <FilterSelect
+                                value={kelasFilter}
+                                onChange={setKelasFilter}
+                                options={[
+                                    { value: 'all', label: 'Semua Kelas' },
+                                    ...kelasOptions.map((k) => ({ value: k.id_kelas, label: `${k.nama_kelas}${k.is_wali_kelas ? ' (Wali Kelas)' : ''}` }))
+                                ]}
+                                placeholder="Semua Kelas"
+                                icon="🏫"
+                                className="w-full"
+                                accentClass="bg-accent border-accent text-white shadow-md shadow-gold-900"
+                                dropdownAccentClass="bg-accent border-accent text-white shadow-md shadow-gold-900"
+                            />
+                        </div>
+                        <div className="lg:col-span-3">
+                            <FilterSelect
+                                value={mapelFilter}
+                                onChange={setMapelFilter}
+                                options={[
+                                    { value: 'all', label: 'Semua Mata Pelajaran' },
+                                    ...mapelOptions.map((m) => ({ value: m.id_mapel, label: m.nama_lengkap || m.nama_mapel }))
+                                ]}
+                                placeholder="Semua Mata Pelajaran"
+                                icon="📚"
+                                className="w-full"
+                            />
+                        </div>
+                        <div className="sm:col-span-2 lg:col-span-2">
+                            <FilterSelect
+                                value={tipeSoalFilter}
+                                onChange={setTipeSoalFilter}
+                                options={[
+                                    { value: 'all', label: 'Semua Tipe Soal' },
+                                    ...tipeSoalOptions.map((tipe) => ({ value: tipe, label: tipe }))
+                                ]}
+                                placeholder="Semua Tipe Soal"
+                                icon="📝"
+                                align="right"
+                                className="w-full"
                             />
                         </div>
                     </div>

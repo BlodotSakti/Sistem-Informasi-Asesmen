@@ -10,6 +10,7 @@ import { ConfirmModal, PopupModal } from '../components/ui/ConfirmModal';
 import { downloadBankSoalTemplateExcel, parseBankSoalExcelRows, extractCellImagesFromXlsxBinary } from '../lib/bankSoalExcel';
 import {
     JENIS_SOAL_OPTIONS,
+    BLOOM_LEVEL_OPTIONS,
     formatJenisSoalLabel,
     getJenisSoalBadgeClass,
     countGambarOpsi,
@@ -53,6 +54,9 @@ export default function AdminBankSoalPage({ session, onLogout }) {
     const [selectedMapel, setSelectedMapel] = useState('all');
     const [selectedPaket, setSelectedPaket] = useState('all');
     const [selectedJenis, setSelectedJenis] = useState('all');
+    const [selectedLevel, setSelectedLevel] = useState('all');
+    const [selectedPembuat, setSelectedPembuat] = useState('all');
+    const [searchSoal, setSearchSoal] = useState('');
     const [importPaketName, setImportPaketName] = useState('');
 
     // Form State
@@ -82,6 +86,8 @@ export default function AdminBankSoalPage({ session, onLogout }) {
         hapus_audio: false,
         audio_soal_url: null,
         batas_putar_audio: '',
+        use_ai_grading: true,
+        use_lemmatization: true,
         keywords: '',
         rule_weight: 0.4,
         lsa_weight: 0.6,
@@ -183,6 +189,8 @@ export default function AdminBankSoalPage({ session, onLogout }) {
             hapus_audio: false,
             audio_soal_url: getMediaUrl(soal.audio_soal_url || soal.audio_soal) || null,
             batas_putar_audio: soal.batas_putar_audio ? String(soal.batas_putar_audio) : '',
+            use_ai_grading: soal.use_ai_grading !== false,
+            use_lemmatization: soal.use_lemmatization !== false,
             keywords: soal.jenis_soal === 'esai' && Array.isArray(soal.keywords) ? soal.keywords.join('\n') : '',
             rule_weight: soal.rule_weight ?? 0.5,
             lsa_weight: soal.lsa_weight ?? 0.5,
@@ -221,6 +229,8 @@ export default function AdminBankSoalPage({ session, onLogout }) {
             hapus_audio: false,
             audio_soal_url: null,
             batas_putar_audio: '',
+            use_ai_grading: true,
+            use_lemmatization: true,
             keywords: '',
             rule_weight: 0.4,
             lsa_weight: 0.6,
@@ -291,6 +301,8 @@ export default function AdminBankSoalPage({ session, onLogout }) {
             }
 
             if (bankForm.jenis_soal === 'esai') {
+                formData.append('use_ai_grading', bankForm.use_ai_grading === false ? '0' : '1');
+                formData.append('use_lemmatization', bankForm.use_lemmatization === false ? '0' : '1');
                 const keywordArray = bankForm.keywords.split('\n').map(k => k.trim()).filter(Boolean);
                 keywordArray.forEach(kw => {
                     formData.append('keywords[]', kw);
@@ -453,18 +465,52 @@ export default function AdminBankSoalPage({ session, onLogout }) {
     }, [soalList, selectedMapel]);
 
     const filteredSoal = useMemo(() => {
+        const q = searchSoal.trim().toLowerCase();
         return soalList.filter(s => {
             if (selectedMapel !== 'all' && s.id_mapel.toString() !== selectedMapel.toString()) return false;
             if (selectedJenis !== 'all' && s.jenis_soal !== selectedJenis) return false;
+            if (selectedLevel !== 'all' && s.level_kognitif !== selectedLevel) return false;
+            if (selectedPembuat !== 'all' && (s.pembuat?.role || '') !== selectedPembuat) return false;
             if (selectedPaket === '__TANPA_PAKET__') {
-                return !(s.paket_soal || '').trim();
+                if ((s.paket_soal || '').trim()) return false;
+            } else if (selectedPaket !== 'all') {
+                if ((s.paket_soal || '').trim() !== selectedPaket) return false;
             }
-            if (selectedPaket !== 'all') {
-                return (s.paket_soal || '').trim() === selectedPaket;
+            if (q) {
+                const hay = [
+                    s.isi_soal,
+                    s.topik_materi,
+                    s.paket_soal,
+                    s.mata_pelajaran?.nama_mapel,
+                    s.pembuat?.admin?.nama_lengkap,
+                    s.pembuat?.guru?.nama_lengkap,
+                ]
+                    .filter(Boolean)
+                    .join(' ')
+                    .toLowerCase();
+                if (!hay.includes(q)) return false;
             }
             return true;
         });
-    }, [soalList, selectedMapel, selectedPaket, selectedJenis]);
+    }, [soalList, selectedMapel, selectedPaket, selectedJenis, selectedLevel, selectedPembuat, searchSoal]);
+
+    const hasActiveAdminBankFilters = Boolean(
+        selectedMapel !== 'all' ||
+        selectedPaket !== 'all' ||
+        selectedJenis !== 'all' ||
+        selectedLevel !== 'all' ||
+        selectedPembuat !== 'all' ||
+        searchSoal.trim() !== ''
+    );
+
+    const resetAdminBankFilters = () => {
+        setSelectedMapel('all');
+        setSelectedPaket('all');
+        setSelectedJenis('all');
+        setSelectedLevel('all');
+        setSelectedPembuat('all');
+        setSearchSoal('');
+    };
 
     const [expandedBankFolders, setExpandedBankFolders] = useState({});
     const toggleBankFolder = (id_mapel) => {
@@ -607,11 +653,12 @@ export default function AdminBankSoalPage({ session, onLogout }) {
                                 </p>
                                 <ul className="list-disc pl-5 space-y-1 leading-relaxed text-slate-600">
                                     <li><strong>Format File:</strong> Gunakan file berformat <code>.xlsx</code> (disarankan menggunakan template resmi dari tombol <strong>Unduh Template</strong>).</li>
-                                    <li><strong>Kolom Wajib:</strong> <code>Mata Pelajaran</code> (harus sesuai dengan nama mata pelajaran di sistem, misal: <em>Bahasa Indonesia (X)</em>), <code>Isi Soal</code>, <code>Jenis Soal</code> (<em>Pilihan Ganda</em>, <em>Pilihan Ganda Kompleks</em>, <em>Benar Salah</em>, <em>Mencocokkan</em>, atau <em>Esai</em>), <code>Kunci Jawaban</code> (boleh kosong khusus <em>Mencocokkan</em>), dan <code>Level Kognitif Bloom</code> (<em>C1–C6</em>).</li>
+                                    <li><strong>Kolom Wajib:</strong> <code>Mata Pelajaran</code> (harus sesuai dengan nama mata pelajaran di sistem, misal: <em>Bahasa Indonesia (X)</em>), <code>Isi Soal</code>, <code>Jenis Soal</code> (<em>Pilihan Ganda</em>, <em>Pilihan Ganda Kompleks</em>, <em>Benar Salah</em>, <em>Mencocokkan</em>, atau <em>Esai</em>), <code>Kunci Jawaban</code> (boleh kosong khusus <em>Mencocokkan</em> atau <em>Esai Koreksi Manual</em>), dan <code>Level Kognitif Bloom</code> (<em>C1–C6</em>).</li>
                                     <li><strong>Paket Soal (Opsional):</strong> Anda dapat mengisi kolom <code>Paket Soal (Opsional)</code> di Excel (misal: <em>Paket A</em>, <em>Paket B</em>) atau menetapkan nama paket secara langsung pada kolom input di samping sebelum mengklik <strong>Pilih &amp; Import Excel</strong>.</li>
                                     <li><strong>Pilihan Ganda &amp; PG Kompleks:</strong> Isi minimal 2 opsi (<code>Opsi A</code> s/d <code>Opsi E</code>) dan pastikan teks <code>Kunci Jawaban</code> sama persis dengan opsi (pisahkan dengan koma <code>,</code> jika lebih dari satu jawaban benar pada PG Kompleks). Jika opsi hanya berupa gambar tanpa teks, <code>Kunci Jawaban</code> dapat diisi dengan label otomatis (misal <code>Opsi B</code> atau cukup huruf <code>B</code>, dan <code>A, C</code> untuk PG Kompleks).</li>
                                     <li><strong>Soal Benar Salah (Tunggal):</strong> Isi kolom <code>Jenis Soal</code> dengan <em>Benar Salah</em>, kosongkan <code>Opsi A–E</code>, dan isi kolom <code>Kunci Jawaban</code> dengan <code>Benar</code> atau <code>Salah</code>.</li>
                                     <li><strong>Soal Mencocokkan:</strong> Isi kolom <code>Jenis Soal</code> dengan <em>Mencocokkan</em> (atau <em>Menjodohkan</em>), lalu tulis minimal 2 pasangan pada <code>Opsi A</code> s/d <code>Opsi E</code> dengan format <code>Kiri =&gt; Kanan</code> (contoh: <code>CPU =&gt; Pusat pemrosesan data</code>). Kolom <code>Kunci Jawaban</code> boleh dikosongkan karena otomatis terbentuk dari pasangan tersebut. Untuk pengecoh kanan tanpa pasangan kiri, tulis <code>=&gt; Teks Pengecoh</code>.</li>
+                                    <li><strong>Soal Esai (Penilaian AI, Lematisasi, &amp; Koreksi Manual):</strong> Kolom <code>Penilaian AI Esai (Ya/Tidak)</code> bersifat opsional (default <code>Ya</code>). Isi <code>Ya</code> (atau kosongkan) agar esai dikoreksi otomatis menggunakan API AI Scoring, atau isi <code>Tidak</code> / <code>Manual</code> untuk soal opini/uraian terbuka yang ingin dikoreksi manual oleh Guru (kolom <code>Kunci Jawaban</code> boleh diisi rubrik singkat atau dikosongkan). Kolom <code>Lematisasi (Ya/Tidak)</code> juga opsional (default <code>Ya</code>); isi <code>Tidak</code> jika soal bertipe pengecekan tata bahasa (misalnya: tenses) agar imbuhan dan bentuk kata tetap dinilai utuh.</li>
                                     <li><strong>Gambar Pendukung Soal (Opsional):</strong> Pada kolom <code>Gambar Pendukung (Opsional)</code> di baris soal yang diinginkan, klik menu <strong>Insert &rarr; Pictures</strong> di Excel (mendukung <em>Place in Cell</em> maupun <em>Place over Cells</em>).</li>
                                     <li><strong>Gambar Opsi Jawaban (Opsional — PG, PG Kompleks, &amp; Mencocokkan):</strong> Sisipkan gambar via <strong>Insert &rarr; Pictures</strong> tepat pada kolom:
                                         <ul className="list-disc pl-5 mt-1 space-y-0.5 text-slate-600">
@@ -671,8 +718,37 @@ export default function AdminBankSoalPage({ session, onLogout }) {
                 </div>
 
                 <div className="bg-white rounded-3xl shadow-sm border border-border overflow-visible">
-                    <div className="p-4 sm:p-6 border-b border-slate-100 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-                        <div className="flex flex-wrap items-center gap-2.5">
+                    <div className="p-4 sm:p-6 border-b border-slate-100 space-y-3">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                            <span className="text-sm text-slate-500 font-medium" data-testid="admin-bank-filter-count">
+                                Menampilkan <strong className="text-slate-800">{filteredSoal.length}</strong> dari <strong className="text-slate-800">{soalList.length}</strong> Soal
+                            </span>
+                            {hasActiveAdminBankFilters && (
+                                <button
+                                    type="button"
+                                    onClick={resetAdminBankFilters}
+                                    data-testid="btn-reset-admin-bank-filters"
+                                    className="rounded-full border border-rose-200 bg-rose-50 px-3 py-1 text-xs font-semibold text-rose-700 hover:bg-rose-100 transition cursor-pointer"
+                                >
+                                    ✕ Reset Filter
+                                </button>
+                            )}
+                        </div>
+                        <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2 lg:grid-cols-6">
+                            <div className="relative sm:col-span-2 lg:col-span-2">
+                                <div className="pointer-events-none absolute inset-y-0 left-0 flex items-center pl-3">
+                                    <svg xmlns="http://www.w3.org/2000/svg" className="h-4 w-4 text-slate-400" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                                        <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M21 21l-6-6m2-5a7 7 0 11-14 0 7 7 0 0114 0z" />
+                                    </svg>
+                                </div>
+                                <input
+                                    type="text"
+                                    value={searchSoal}
+                                    onChange={(e) => setSearchSoal(e.target.value)}
+                                    placeholder="Cari isi soal, topik, atau pembuat..."
+                                    className="w-full rounded-2xl border border-slate-300 bg-white py-2.5 pl-9 pr-4 text-sm outline-none transition focus:border-slate-900"
+                                />
+                            </div>
                             <FilterSelect
                                 value={selectedMapel}
                                 onChange={setSelectedMapel}
@@ -683,6 +759,7 @@ export default function AdminBankSoalPage({ session, onLogout }) {
                                 placeholder="Semua Mata Pelajaran"
                                 icon="📚"
                                 align="left"
+                                className="w-full"
                             />
                             <FilterSelect
                                 value={selectedPaket}
@@ -695,6 +772,7 @@ export default function AdminBankSoalPage({ session, onLogout }) {
                                 placeholder="Semua Paket Soal"
                                 icon="📦"
                                 align="left"
+                                className="w-full"
                             />
                             <FilterSelect
                                 value={selectedJenis}
@@ -706,9 +784,46 @@ export default function AdminBankSoalPage({ session, onLogout }) {
                                 placeholder="Semua Jenis Soal"
                                 icon="❓"
                                 align="left"
+                                className="w-full"
+                            />
+                            <FilterSelect
+                                value={selectedLevel}
+                                onChange={setSelectedLevel}
+                                options={[
+                                    { value: 'all', label: 'Semua Level Bloom' },
+                                    ...BLOOM_LEVEL_OPTIONS.map((opt) => ({ value: opt.value, label: opt.label })),
+                                ]}
+                                placeholder="Semua Level Bloom"
+                                icon="🧠"
+                                align="right"
+                                className="w-full"
                             />
                         </div>
-                        <span className="text-sm text-slate-500 font-medium">Total: {filteredSoal.length} Soal</span>
+                        <div className="flex flex-wrap items-center gap-2">
+                            <span className="text-xs font-medium text-slate-500">Pembuat:</span>
+                            {[
+                                { value: 'all', label: 'Semua Pembuat' },
+                                { value: 'admin', label: 'Admin' },
+                                { value: 'guru', label: 'Guru' },
+                            ].map((opt) => {
+                                const active = selectedPembuat === opt.value;
+                                return (
+                                    <button
+                                        key={opt.value}
+                                        type="button"
+                                        data-testid={`admin-bank-pembuat-${opt.value}`}
+                                        onClick={() => setSelectedPembuat(opt.value)}
+                                        className={`rounded-full border px-3 py-1 text-xs font-semibold transition cursor-pointer ${
+                                            active
+                                                ? 'border-primary bg-primary text-white shadow-xs'
+                                                : 'border-slate-200 bg-white text-slate-600 hover:bg-slate-50'
+                                        }`}
+                                    >
+                                        {opt.label}
+                                    </button>
+                                );
+                            })}
+                        </div>
                     </div>
 
                     <div className="p-5 bg-slate-50/30">
@@ -779,9 +894,21 @@ export default function AdminBankSoalPage({ session, onLogout }) {
                                                             )}
                                                         </td>
                                                         <td className="px-5 py-4 text-slate-600 whitespace-nowrap">
-                                                            <span className={`inline-flex items-center px-2.5 py-1 rounded-md border text-[11px] font-semibold ${getJenisSoalBadgeClass(soal.jenis_soal)}`}>
-                                                                {formatJenisSoalLabel(soal.jenis_soal)}
-                                                            </span>
+                                                            <div className="flex flex-col items-start gap-1">
+                                                                <span className={`inline-flex items-center px-2.5 py-1 rounded-md border text-[11px] font-semibold ${getJenisSoalBadgeClass(soal.jenis_soal)}`}>
+                                                                    {formatJenisSoalLabel(soal.jenis_soal)}
+                                                                </span>
+                                                                {soal.jenis_soal === 'esai' && soal.use_ai_grading === false && (
+                                                                    <span className="inline-flex items-center gap-1 rounded-md border border-amber-200 bg-amber-50 px-2 py-0.5 text-[10px] font-bold text-amber-800">
+                                                                        ✍️ Koreksi Manual
+                                                                    </span>
+                                                                )}
+                                                                {soal.jenis_soal === 'esai' && soal.use_ai_grading !== false && soal.use_lemmatization === false && (
+                                                                    <span className="inline-flex items-center gap-1 rounded-md border border-sky-200 bg-sky-50 px-2 py-0.5 text-[10px] font-bold text-sky-800">
+                                                                        🔤 Tanpa Lematisasi
+                                                                    </span>
+                                                                )}
+                                                            </div>
                                                         </td>
                                                         <td className="px-5 py-4 text-slate-600 whitespace-nowrap">{soal.level_kognitif}</td>
                                                         <td className="px-5 py-4 text-slate-600 max-w-xs" title={soal.isi_soal}>

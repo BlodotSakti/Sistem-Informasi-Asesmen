@@ -56,6 +56,8 @@ class BankSoal extends Model
         'opsi_jawaban',
         'gambar_opsi',
         'kunci_jawaban',
+        'use_ai_grading',
+        'use_lemmatization',
         'topik_materi',
         'paket_soal',
         'level_kognitif',
@@ -74,6 +76,8 @@ class BankSoal extends Model
     protected $casts = [
         'opsi_jawaban' => 'array',
         'gambar_opsi' => 'array',
+        'use_ai_grading' => 'boolean',
+        'use_lemmatization' => 'boolean',
         'keywords' => 'array',
         'math_steps' => 'array',
         'math_weight' => 'float',
@@ -94,6 +98,65 @@ class BankSoal extends Model
         'benar_salah',
         'menjodohkan',
     ];
+
+    public static function parseUseAiGrading(mixed $raw, bool $default = true): bool
+    {
+        if ($raw === null || $raw === '') {
+            return $default;
+        }
+        if (is_bool($raw)) {
+            return $raw;
+        }
+        if (is_int($raw) || is_float($raw)) {
+            return ((int) $raw) !== 0;
+        }
+
+        $val = strtolower(trim((string) $raw));
+        if (in_array($val, ['0', 'false', 'tidak', 'no', 'off', 'manual', 'nonaktif', 'n'], true)) {
+            return false;
+        }
+        if (in_array($val, ['1', 'true', 'ya', 'yes', 'on', 'ai', 'aktif', 'y'], true)) {
+            return true;
+        }
+
+        return $default;
+    }
+
+    public static function parseUseLemmatization(mixed $raw, bool $default = true): bool
+    {
+        if ($raw === null || $raw === '') {
+            return $default;
+        }
+        if (is_bool($raw)) {
+            return $raw;
+        }
+        if (is_int($raw) || is_float($raw)) {
+            return ((int) $raw) !== 0;
+        }
+
+        $val = strtolower(trim((string) $raw));
+        if (in_array($val, ['0', 'false', 'tidak', 'no', 'off', 'nonaktif', 'n', 'mati', 'tanpa'], true)) {
+            return false;
+        }
+        if (in_array($val, ['1', 'true', 'ya', 'yes', 'on', 'aktif', 'y'], true)) {
+            return true;
+        }
+
+        return $default;
+    }
+
+    public function isManualEssayGrading(): bool
+    {
+        if ($this->jenis_soal !== 'esai') {
+            return false;
+        }
+        if ($this->use_ai_grading === false) {
+            return true;
+        }
+
+        $keywords = is_array($this->keywords) ? $this->keywords : [];
+        return in_array('MANUAL_REVIEW', $keywords, true);
+    }
 
     public static function normalizeBenarSalahValue(mixed $raw): ?string
     {

@@ -25,6 +25,8 @@ export const BANK_SOAL_EXCEL_HEADERS = [
     'Gambar Pasangan C (Mencocokkan)',
     'Gambar Pasangan D (Mencocokkan)',
     'Gambar Pasangan E (Mencocokkan)',
+    'Penilaian AI Esai (Ya/Tidak)',
+    'Lematisasi (Ya/Tidak)',
     'Kata Kunci Penilaian AI',
     'Bobot Aturan (Rule-Based)',
     'Bobot Makna (LSA)',
@@ -52,6 +54,8 @@ export function downloadBankSoalTemplateExcel(filename = 'Template_Import_Soal_S
             'Topik Materi': 'Sejarah Penemuan',
             'Paket Soal (Opsional)': 'Paket A',
             'Level Kognitif Bloom': 'C1',
+            'Penilaian AI Esai (Ya/Tidak)': '',
+            'Lematisasi (Ya/Tidak)': '',
             'Kata Kunci Penilaian AI': '',
             'Bobot Aturan (Rule-Based)': '',
             'Bobot Makna (LSA)': '',
@@ -74,10 +78,36 @@ export function downloadBankSoalTemplateExcel(filename = 'Template_Import_Soal_S
             'Topik Materi': 'Gaya Bahasa',
             'Paket Soal (Opsional)': 'Paket A',
             'Level Kognitif Bloom': 'C3',
+            'Penilaian AI Esai (Ya/Tidak)': 'Ya',
+            'Lematisasi (Ya/Tidak)': 'Ya',
             'Kata Kunci Penilaian AI': 'majas, gaya bahasa, sifat manusia, benda mati',
             'Bobot Aturan (Rule-Based)': 0.4,
             'Bobot Makna (LSA)': 0.6,
             'Ambang Minimal Kata Kunci / Tgate (%)': 40,
+            'Target Minimal Kata Kunci (Opsional)': '',
+            'Langkah Matematis (Opsional)': '',
+            'Bobot Matematika (SymPy)': '',
+        },
+        {
+            'Mata Pelajaran': 'Bahasa Indonesia (X)',
+            'Isi Soal': 'Menurut pendapat Anda, bagaimana dampak penggunaan media sosial terhadap budaya literasi pelajar saat ini? Berikan argumen Anda!',
+            'Gambar Pendukung (Opsional)': '',
+            'Opsi A': '',
+            'Opsi B': '',
+            'Opsi C': '',
+            'Opsi D': '',
+            'Opsi E': '',
+            'Kunci Jawaban': 'Rubrik guru: ketajaman argumen, contoh relevan, dan struktur paragraf (opsional).',
+            'Jenis Soal': 'Esai',
+            'Topik Materi': 'Teks Argumentasi',
+            'Paket Soal (Opsional)': 'Paket A',
+            'Level Kognitif Bloom': 'C5',
+            'Penilaian AI Esai (Ya/Tidak)': 'Tidak',
+            'Lematisasi (Ya/Tidak)': '',
+            'Kata Kunci Penilaian AI': '',
+            'Bobot Aturan (Rule-Based)': '',
+            'Bobot Makna (LSA)': '',
+            'Ambang Minimal Kata Kunci / Tgate (%)': '',
             'Target Minimal Kata Kunci (Opsional)': '',
             'Langkah Matematis (Opsional)': '',
             'Bobot Matematika (SymPy)': '',
@@ -118,6 +148,8 @@ export function downloadBankSoalTemplateExcel(filename = 'Template_Import_Soal_S
             'Topik Materi': 'Perangkat Keras',
             'Paket Soal (Opsional)': 'Paket A',
             'Level Kognitif Bloom': 'C1',
+            'Penilaian AI Esai (Ya/Tidak)': '',
+            'Lematisasi (Ya/Tidak)': '',
             'Kata Kunci Penilaian AI': '',
             'Bobot Aturan (Rule-Based)': '',
             'Bobot Makna (LSA)': '',
@@ -178,6 +210,8 @@ export function downloadBankSoalTemplateExcel(filename = 'Template_Import_Soal_S
         { wch: 30 }, // Gambar Pasangan C (Mencocokkan)
         { wch: 30 }, // Gambar Pasangan D (Mencocokkan)
         { wch: 30 }, // Gambar Pasangan E (Mencocokkan)
+        { wch: 28 }, // Penilaian AI Esai (Ya/Tidak)
+        { wch: 24 }, // Lematisasi (Ya/Tidak)
         { wch: 34 }, // Kata Kunci Penilaian AI
         { wch: 26 }, // Bobot Aturan (Rule-Based)
         { wch: 22 }, // Bobot Makna (LSA)
@@ -710,6 +744,28 @@ function normalizeLevelKognitif(rawLevel) {
     return match ? match[0] : 'C1';
 }
 
+function parseUseAiGradingFromExcel(rawVal) {
+    if (rawVal === undefined || rawVal === null || String(rawVal).trim() === '') {
+        return true;
+    }
+    const normalized = String(rawVal).trim().toLowerCase();
+    if (['tidak', 'no', 'false', '0', 'off', 'manual', 'nonaktif', 'koreksi manual', 'n'].includes(normalized)) {
+        return false;
+    }
+    return true;
+}
+
+function parseUseLemmatizationFromExcel(rawVal) {
+    if (rawVal === undefined || rawVal === null || String(rawVal).trim() === '') {
+        return true;
+    }
+    const normalized = String(rawVal).trim().toLowerCase();
+    if (['tidak', 'no', 'false', '0', 'off', 'nonaktif', 'tanpa', 'mati', 'n'].includes(normalized)) {
+        return false;
+    }
+    return true;
+}
+
 export function buildMapelLookup(mapelList = []) {
     const mapelLookup = {};
     mapelList.forEach((m) => {
@@ -819,8 +875,32 @@ export function parseBankSoalExcelRows(dataRows, mapelList = [], options = {}) {
         const rawJenis = getRowField(normalizedRow, ['jenis soal', 'jenis_soal', 'tipe soal']);
         const jenisSoal = normalizeJenisSoal(rawJenis);
 
+        const rawUseAiGrading = getRowField(normalizedRow, [
+            'penilaian ai esai (ya/tidak)',
+            'penilaian ai esai',
+            'penilaian ai (ya/tidak)',
+            'penilaian ai',
+            'use_ai_grading',
+            'use ai grading',
+            'ai grading',
+            'koreksi ai',
+        ]);
+        const useAiGrading = jenisSoal === 'esai' ? parseUseAiGradingFromExcel(rawUseAiGrading) : true;
+
+        const rawUseLemmatization = getRowField(normalizedRow, [
+            'lematisasi (ya/tidak)',
+            'lematisasi',
+            'lemmatisasi (ya/tidak)',
+            'lemmatisasi',
+            'use_lemmatization',
+            'use lemmatization',
+            'lemmatization',
+        ]);
+        const useLemmatization = jenisSoal === 'esai' ? parseUseLemmatizationFromExcel(rawUseLemmatization) : true;
+
         const rawKunciJawaban = getRowField(normalizedRow, ['kunci jawaban', 'kunci_jawaban', 'kunci']);
-        if (jenisSoal !== 'menjodohkan' && (rawKunciJawaban === undefined || String(rawKunciJawaban).trim() === '')) {
+        const allowEmptyKunci = jenisSoal === 'menjodohkan' || (jenisSoal === 'esai' && !useAiGrading);
+        if (!allowEmptyKunci && (rawKunciJawaban === undefined || String(rawKunciJawaban).trim() === '')) {
             skippedRows.push(`Baris ${excelRow}: Kolom 'Kunci Jawaban' kosong.`);
             return;
         }
@@ -995,6 +1075,8 @@ export function parseBankSoalExcelRows(dataRows, mapelList = [], options = {}) {
             isi_soal: String(isiSoal).trim(),
             jenis_soal: jenisSoal,
             kunci_jawaban: finalKunciJawaban,
+            use_ai_grading: useAiGrading,
+            use_lemmatization: useLemmatization,
             topik_materi: topikMateri,
             paket_soal: paketSoal,
             level_kognitif: levelKognitif,

@@ -19,6 +19,9 @@ export default function SiswaCbtHistoryPage({ session, onLogout }) {
     const [history, setHistory] = useState([]);
     const [tahunAjaranOptions, setTahunAjaranOptions] = useState([]);
     const [tahunAjaranFilter, setTahunAjaranFilter] = useState('');
+    const [mapelFilter, setMapelFilter] = useState('');
+    const [jenisFilter, setJenisFilter] = useState('');
+    const [statusFilter, setStatusFilter] = useState('semua');
     const [loading, setLoading] = useState(true);
     const [error, setError] = useState('');
     const [reviewData, setReviewData] = useState(null);
@@ -81,15 +84,78 @@ export default function SiswaCbtHistoryPage({ session, onLogout }) {
         return validHistory.filter((item) => item.tahun_ajaran === tahunAjaranFilter);
     }, [validHistory, tahunAjaranFilter]);
 
-    const filteredHistory = useMemo(() => {
+    const availableMapel = useMemo(() => {
+        const set = new Set();
+        yearFilteredHistory.forEach((item) => {
+            const label = String(item.mata_pelajaran || '').trim();
+            if (label) set.add(label);
+        });
+        return Array.from(set).sort((a, b) => a.localeCompare(b, 'id'));
+    }, [yearFilteredHistory]);
+
+    const availableJenis = useMemo(() => {
+        const base = ['ujian', 'pretest', 'posttest'];
+        const extra = new Set();
+        yearFilteredHistory.forEach((item) => {
+            const j = String(item.jenis_asesmen || '').trim().toLowerCase();
+            if (j && !base.includes(j)) extra.add(j);
+        });
+        const labelOf = (v) => (v === 'ujian' ? 'Ujian' : v === 'pretest' ? 'Pretest' : v === 'posttest' ? 'Posttest' : v.charAt(0).toUpperCase() + v.slice(1));
+        return [...base, ...Array.from(extra).sort()].map((value) => ({ value, label: labelOf(value) }));
+    }, [yearFilteredHistory]);
+
+    const baseFilteredHistory = useMemo(() => {
         const search = searchTerm.trim().toLowerCase();
-        if (!search) return yearFilteredHistory;
-        return yearFilteredHistory.filter((item) =>
-            [item.mata_pelajaran, item.kelas, item.tahun_ajaran, item.jenis_asesmen, item.tipe_soal]
+        return yearFilteredHistory.filter((item) => {
+            if (mapelFilter && String(item.mata_pelajaran || '').trim() !== mapelFilter) return false;
+            if (jenisFilter && String(item.jenis_asesmen || '').trim().toLowerCase() !== jenisFilter) return false;
+            if (!search) return true;
+            return [item.mata_pelajaran, item.kelas, item.tahun_ajaran, item.jenis_asesmen, item.tipe_soal]
                 .filter(Boolean)
-                .some((v) => String(v).toLowerCase().includes(search))
-        );
-    }, [searchTerm, yearFilteredHistory]);
+                .some((v) => String(v).toLowerCase().includes(search));
+        });
+    }, [searchTerm, yearFilteredHistory, mapelFilter, jenisFilter]);
+
+    const statusCounts = useMemo(() => {
+        const counts = { semua: baseFilteredHistory.length, dikerjakan: 0, terlewat: 0, ai: 0 };
+        baseFilteredHistory.forEach((item) => {
+            const missed = isMissedHistoryItem(item);
+            if (missed) {
+                counts.terlewat += 1;
+            } else {
+                counts.dikerjakan += 1;
+                if (item.has_analisis) counts.ai += 1;
+            }
+        });
+        return counts;
+    }, [baseFilteredHistory]);
+
+    const filteredHistory = useMemo(() => {
+        if (statusFilter === 'semua') return baseFilteredHistory;
+        return baseFilteredHistory.filter((item) => {
+            const missed = isMissedHistoryItem(item);
+            if (statusFilter === 'dikerjakan') return !missed;
+            if (statusFilter === 'terlewat') return missed;
+            if (statusFilter === 'ai') return !missed && Boolean(item.has_analisis);
+            return true;
+        });
+    }, [baseFilteredHistory, statusFilter]);
+
+    const hasActiveHistoryFilters = Boolean(
+        searchTerm.trim() !== '' ||
+        tahunAjaranFilter !== '' ||
+        mapelFilter !== '' ||
+        jenisFilter !== '' ||
+        statusFilter !== 'semua'
+    );
+
+    const resetHistoryFilters = () => {
+        setSearchTerm('');
+        setTahunAjaranFilter('');
+        setMapelFilter('');
+        setJenisFilter('');
+        setStatusFilter('semua');
+    };
 
     const stats = useMemo(() => {
         const completedItems = yearFilteredHistory.filter((h) => !isMissedHistoryItem(h));
@@ -203,13 +269,58 @@ export default function SiswaCbtHistoryPage({ session, onLogout }) {
                 {error && <div className="rounded-2xl border border-rose-200 bg-rose-50 px-4 py-3 text-sm text-rose-700">{error}</div>}
 
                 {/* Table */}
-                <section className="rounded-3xl border border-border bg-white p-6 shadow-sm">
-                    <div className="mb-4 flex flex-col gap-3 sm:flex-row sm:items-end justify-between">
-                        <label className="block flex-1 space-y-2 text-sm font-medium text-slate-700">
+                <section className="rounded-3xl border border-border bg-white p-4 sm:p-6 shadow-sm space-y-4">
+                    {/* Quick Filter Status */}
+                    <div className="flex flex-col gap-2.5 sm:flex-row sm:items-center sm:justify-between">
+                        <div className="flex flex-wrap items-center gap-2" role="tablist" aria-label="Filter status riwayat CBT">
+                            {[
+                                { key: 'semua', label: 'Semua', count: statusCounts.semua, activeClass: 'bg-primary text-white border-primary shadow-sm', badgeActive: 'bg-white/20 text-white', badgeIdle: 'bg-slate-100 text-slate-600' },
+                                { key: 'dikerjakan', label: 'Dikerjakan', count: statusCounts.dikerjakan, activeClass: 'bg-emerald-600 text-white border-emerald-600 shadow-sm', badgeActive: 'bg-white/20 text-white', badgeIdle: 'bg-emerald-50 text-emerald-700' },
+                                { key: 'terlewat', label: 'Terlewat', count: statusCounts.terlewat, activeClass: 'bg-rose-600 text-white border-rose-600 shadow-sm', badgeActive: 'bg-white/20 text-white', badgeIdle: 'bg-rose-50 text-rose-700' },
+                                { key: 'ai', label: '🤖 Ada Analisis AI', count: statusCounts.ai, activeClass: 'bg-indigo-600 text-white border-indigo-600 shadow-sm', badgeActive: 'bg-white/20 text-white', badgeIdle: 'bg-indigo-50 text-indigo-700' },
+                            ].map((tab) => {
+                                const isSelected = statusFilter === tab.key;
+                                return (
+                                    <button
+                                        key={tab.key}
+                                        type="button"
+                                        role="tab"
+                                        aria-selected={isSelected}
+                                        data-testid={`history-filter-${tab.key}`}
+                                        onClick={() => setStatusFilter(tab.key)}
+                                        className={`inline-flex items-center gap-1.5 rounded-full border px-3 py-1.5 text-xs font-semibold transition-all cursor-pointer ${
+                                            isSelected
+                                                ? tab.activeClass
+                                                : 'border-slate-200 bg-white text-slate-700 hover:border-slate-300 hover:bg-slate-50'
+                                        }`}
+                                    >
+                                        <span>{tab.label}</span>
+                                        <span className={`inline-flex min-w-5 items-center justify-center rounded-full px-1.5 py-0.5 text-[10px] font-bold ${isSelected ? tab.badgeActive : tab.badgeIdle}`}>
+                                            {tab.count}
+                                        </span>
+                                    </button>
+                                );
+                            })}
+                        </div>
+                        {hasActiveHistoryFilters && (
+                            <button
+                                type="button"
+                                onClick={resetHistoryFilters}
+                                data-testid="btn-reset-history-filters"
+                                className="inline-flex items-center gap-1 self-start sm:self-auto rounded-full border border-rose-200 bg-rose-50 px-3 py-1.5 text-xs font-semibold text-rose-700 transition hover:bg-rose-100 cursor-pointer whitespace-nowrap"
+                            >
+                                <span>✕ Reset Filter</span>
+                            </button>
+                        )}
+                    </div>
+
+                    {/* Pencarian + Tahun Ajaran + Mapel + Jenis Asesmen */}
+                    <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-12 lg:items-end">
+                        <label className="block space-y-1.5 text-sm font-medium text-slate-700 sm:col-span-2 lg:col-span-5">
                             <span>Cari riwayat</span>
-                            <input value={searchTerm} onChange={(e) => setSearchTerm(e.target.value)} className="w-full rounded-2xl border border-slate-300 bg-white px-4 py-3 outline-none transition focus:border-slate-900" placeholder="Mapel, kelas, jenis..." />
+                            <input value={searchTerm} onChange={(e) => setSearchTerm(e.target.value)} className="w-full rounded-2xl border border-slate-300 bg-white px-4 py-2.5 text-sm outline-none transition focus:border-slate-900" placeholder="Mapel, kelas, jenis..." />
                         </label>
-                        <div className="space-y-2">
+                        <div className="space-y-1.5 lg:col-span-2">
                             <span className="block text-sm font-medium text-slate-700">Tahun Ajaran</span>
                             <FilterSelect
                                 id="filter-tahun-ajaran-cbt"
@@ -221,14 +332,54 @@ export default function SiswaCbtHistoryPage({ session, onLogout }) {
                                 ]}
                                 placeholder="Semua Tahun Ajaran"
                                 icon="📅"
+                                align="left"
+                                className="w-full"
+                            />
+                        </div>
+                        <div className="space-y-1.5 lg:col-span-3">
+                            <span className="block text-sm font-medium text-slate-700">Mata Pelajaran</span>
+                            <FilterSelect
+                                id="filter-mapel-riwayat-cbt"
+                                value={mapelFilter}
+                                onChange={setMapelFilter}
+                                options={[
+                                    { value: '', label: 'Semua Mata Pelajaran' },
+                                    ...availableMapel.map((m) => ({ value: m, label: m })),
+                                ]}
+                                placeholder="Semua Mata Pelajaran"
+                                icon="📚"
+                                align="left"
+                                className="w-full"
+                            />
+                        </div>
+                        <div className="space-y-1.5 sm:col-span-2 lg:col-span-2">
+                            <span className="block text-sm font-medium text-slate-700">Jenis Asesmen</span>
+                            <FilterSelect
+                                id="filter-jenis-riwayat-cbt"
+                                value={jenisFilter}
+                                onChange={setJenisFilter}
+                                options={[
+                                    { value: '', label: 'Semua Jenis Asesmen' },
+                                    ...availableJenis,
+                                ]}
+                                placeholder="Semua Jenis Asesmen"
+                                icon="📝"
                                 align="right"
+                                className="w-full"
                             />
                         </div>
                     </div>
-                    <p className="text-[11px] sm:text-xs text-slate-500 mb-2 italic flex items-center">
-                        <svg className="w-3 h-3 mr-1" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M8 7h12m0 0l-4-4m4 4l-4 4m0 6H4m0 0l4 4m-4-4l4-4"></path></svg>
-                        Geser tabel ke kanan/kiri untuk melihat detail selengkapnya
-                    </p>
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                        <p className="text-[11px] sm:text-xs text-slate-500 italic flex items-center">
+                            <svg className="w-3 h-3 mr-1" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M8 7h12m0 0l-4-4m4 4l-4 4m0 6H4m0 0l4 4m-4-4l4-4"></path></svg>
+                            Geser tabel ke kanan/kiri untuk melihat detail selengkapnya
+                        </p>
+                        {!loading && validHistory.length > 0 && (
+                            <p className="text-xs font-medium text-slate-500" data-testid="history-filter-count">
+                                Menampilkan <strong className="text-slate-800">{filteredHistory.length}</strong> dari <strong className="text-slate-800">{validHistory.length}</strong> riwayat
+                            </p>
+                        )}
+                    </div>
                     <div className="overflow-x-auto">
                         <table className="min-w-full divide-y divide-slate-200 text-left text-sm">
                             <thead className="border-b border-border bg-slate-50 text-xs uppercase tracking-[0.2em] text-slate-500">
@@ -412,16 +563,30 @@ export default function SiswaCbtHistoryPage({ session, onLogout }) {
                                                 ? statusSummary.benar
                                                 : (activeAttempt ? activeAttempt.jumlah_benar : reviewData.jumlah_benar);
                                             const displaySebagian = statusSummary.sebagian;
+                                            const displayMenunggu = statusSummary.menunggu;
                                             const displaySalah = hasCompleteItems
                                                 ? statusSummary.salah
                                                 : Math.max(0, (activeAttempt ? activeAttempt.jumlah_salah : (reviewData.jumlah_soal - reviewData.jumlah_benar)) - displaySebagian);
                                             const hasSebagianBenar = displaySebagian > 0;
+                                            const hasMenungguKoreksi = displayMenunggu > 0;
+                                            const reviewCardCount = 4 + (hasSebagianBenar ? 1 : 0) + (hasMenungguKoreksi ? 1 : 0);
+                                            const reviewGridClass = reviewCardCount >= 6
+                                                ? 'grid-cols-2 sm:grid-cols-3 lg:grid-cols-6'
+                                                : reviewCardCount === 5
+                                                    ? 'grid-cols-2 sm:grid-cols-3 lg:grid-cols-5'
+                                                    : 'grid-cols-2 sm:grid-cols-4';
                                             const displayPersen = displayBobot > 0 ? Number(((displaySkor / displayBobot) * 100).toFixed(2)) : 0;
 
                                             return (
                                                 <>
+                                                    {hasMenungguKoreksi && (
+                                                        <div className="mb-4 rounded-2xl border border-sky-200 bg-sky-50/80 px-4 py-3 text-xs sm:text-sm text-sky-900" data-testid="review-banner-menunggu-koreksi">
+                                                            <span className="font-bold">⏳ Menunggu Koreksi Guru:</span> Terdapat <strong>{displayMenunggu} soal esai</strong> pada percobaan ini yang sedang menunggu koreksi manual Guru. Skor akhir akan diperbarui setelah Guru memvalidasi nilai.
+                                                        </div>
+                                                    )}
+
                                                     {/* Score summary */}
-                                                    <div className={`mb-6 grid gap-3 sm:gap-4 ${hasSebagianBenar ? 'grid-cols-2 sm:grid-cols-3 lg:grid-cols-5' : 'grid-cols-2 sm:grid-cols-4'}`}>
+                                                    <div className={`mb-6 grid gap-3 sm:gap-4 ${reviewGridClass}`}>
                                                         <div className="rounded-2xl bg-primary/5 px-4 py-4 text-center">
                                                             <p className="text-2xl font-bold text-primary">{Number(displaySkor).toFixed(2)}/{displayBobot}</p>
                                                             <p className="text-xs text-primary">Total Skor</p>
@@ -436,15 +601,21 @@ export default function SiswaCbtHistoryPage({ session, onLogout }) {
                                                                 <p className="text-xs text-amber-700">Sebagian Benar</p>
                                                             </div>
                                                         )}
+                                                        {hasMenungguKoreksi && (
+                                                            <div className="rounded-2xl border border-sky-200/80 bg-sky-50 px-4 py-4 text-center" data-testid="review-summary-menunggu">
+                                                                <p className="text-2xl font-bold text-sky-700">{displayMenunggu}</p>
+                                                                <p className="text-xs text-sky-700">Menunggu Koreksi</p>
+                                                            </div>
+                                                        )}
                                                         <div className="rounded-2xl bg-rose-50 px-4 py-4 text-center" data-testid="review-summary-salah">
                                                             <p className="text-2xl font-bold text-rose-700">{displaySalah}</p>
                                                             <p className="text-xs text-error">Salah</p>
                                                         </div>
-                                                        <div className={`rounded-2xl px-4 py-4 text-center ${hasSebagianBenar ? 'col-span-2 sm:col-span-1 bg-slate-100/80' : 'bg-amber-50'}`}>
-                                                            <p className={`text-2xl font-bold ${hasSebagianBenar ? 'text-slate-700' : 'text-amber-700'}`}>
+                                                        <div className={`rounded-2xl px-4 py-4 text-center ${reviewCardCount === 5 ? 'col-span-2 sm:col-span-1 bg-slate-100/80' : reviewCardCount >= 6 ? 'bg-slate-100/80' : 'bg-amber-50'}`}>
+                                                            <p className={`text-2xl font-bold ${reviewCardCount > 4 ? 'text-slate-700' : 'text-amber-700'}`}>
                                                                 {displayPersen}%
                                                             </p>
-                                                            <p className={`text-xs ${hasSebagianBenar ? 'text-slate-500' : 'text-accent'}`}>Persentase</p>
+                                                            <p className={`text-xs ${reviewCardCount > 4 ? 'text-slate-500' : 'text-accent'}`}>Persentase</p>
                                                         </div>
                                                     </div>
 
@@ -538,13 +709,14 @@ export default function SiswaCbtHistoryPage({ session, onLogout }) {
                                                             const soalStatus = classifySoalStatus(item);
                                                             const isCorrect = soalStatus === 'benar';
                                                             const isPartial = soalStatus === 'sebagian';
+                                                            const isPendingManual = soalStatus === 'menunggu';
                                                             const skorDiperoleh = item.skor_diperoleh;
                                                             const bobotSoal = item.bobot_nilai;
                                                             const imgSrc = getMediaUrl(item.gambar_soal_url || item.gambar_soal);
                                                             const audioSrc = getMediaUrl(item.audio_soal_url || item.audio_soal);
 
                                                             return (
-                                                                <div key={item.id_detail || idx} className={`rounded-2xl border p-4 ${isCorrect ? 'border-emerald-200 bg-emerald-50/30' : isPartial ? 'border-amber-200 bg-amber-50/30' : 'border-rose-200 bg-rose-50/30'}`}>
+                                                                <div key={item.id_detail || idx} className={`rounded-2xl border p-4 ${isCorrect ? 'border-emerald-200 bg-emerald-50/30' : isPartial ? 'border-amber-200 bg-amber-50/30' : isPendingManual ? 'border-sky-200 bg-sky-50/30' : 'border-rose-200 bg-rose-50/30'}`}>
                                                                         <div className="flex flex-wrap items-start justify-between gap-2 mb-2">
                                                                             <div className="flex items-center gap-2">
                                                                                 <h4 className="font-semibold text-slate-800">Soal {idx + 1}</h4>
@@ -554,8 +726,10 @@ export default function SiswaCbtHistoryPage({ session, onLogout }) {
                                                                                     </span>
                                                                                 )}
                                                                             </div>
-                                                                            <span className={`rounded-full px-3 py-1 text-xs font-bold ${isCorrect ? 'bg-emerald-100 text-emerald-700' : isPartial ? 'bg-amber-100 text-amber-800' : 'bg-rose-100 text-rose-700'}`}>
-                                                                                {isCorrect ? '✓ Benar' : isPartial ? '◐ Sebagian Benar' : '✗ Salah'} — {Number(skorDiperoleh).toFixed(2).replace(/\.00$/, '')}/{Number(bobotSoal).toFixed(2).replace(/\.00$/, '')}
+                                                                            <span className={`rounded-full px-3 py-1 text-xs font-bold ${isCorrect ? 'bg-emerald-100 text-emerald-700' : isPartial ? 'bg-amber-100 text-amber-800' : isPendingManual ? 'bg-sky-100 text-sky-800' : 'bg-rose-100 text-rose-700'}`}>
+                                                                                {isPendingManual
+                                                                                    ? `⏳ Menunggu Koreksi Guru (Bobot ${Number(bobotSoal).toFixed(2).replace(/\.00$/, '')})`
+                                                                                    : `${isCorrect ? '✓ Benar' : isPartial ? '◐ Sebagian Benar' : '✗ Salah'} — ${Number(skorDiperoleh).toFixed(2).replace(/\.00$/, '')}/${Number(bobotSoal).toFixed(2).replace(/\.00$/, '')}`}
                                                                             </span>
                                                                         </div>
                                                                         <p className="text-sm text-slate-600 mb-3 whitespace-pre-wrap">
@@ -699,9 +873,15 @@ export default function SiswaCbtHistoryPage({ session, onLogout }) {
                                                                                 </div>
                                                                                 {reviewData.sesi?.tampilkan_kunci !== false && (
                                                                                     <div className="rounded-xl bg-white/80 border border-border px-4 py-2.5">
-                                                                                        <span className="font-medium text-slate-500">Kunci Jawaban:</span>
+                                                                                        <span className="font-medium text-slate-500">
+                                                                                            {item.use_ai_grading === false ? 'Panduan Penilaian Guru:' : 'Kunci Jawaban:'}
+                                                                                        </span>
                                                                                         <div className="mt-1.5 text-slate-700">
-                                                                                            <MathEssayAnswerDisplay text={formatJawaban(item.kunci_jawaban, item.jenis_soal)} />
+                                                                                            {item.use_ai_grading === false && !String(item.kunci_jawaban || '').trim() ? (
+                                                                                                <span className="text-xs italic text-slate-500">Dinilai langsung oleh Guru berdasarkan jawaban uraian Anda.</span>
+                                                                                            ) : (
+                                                                                                <MathEssayAnswerDisplay text={formatJawaban(item.kunci_jawaban, item.jenis_soal)} />
+                                                                                            )}
                                                                                         </div>
                                                                                     </div>
                                                                                 )}

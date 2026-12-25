@@ -1,6 +1,6 @@
 import React, { useState, useRef, useEffect, useMemo } from 'react';
 import ImageLightboxModal from './ImageLightboxModal';
-import { BenarSalahEditor, MenjodohkanEditor, PilihanGandaOpsiEditor } from './SoalJenisEditor';
+import { BenarSalahEditor, MenjodohkanEditor, PilihanGandaOpsiEditor, EssayAiGradingToggle, EssayLemmatizationCheckbox } from './SoalJenisEditor';
 import FormSelect from './FormSelect';
 import { MathFieldHelper } from './MathEquationEditor';
 import {
@@ -458,7 +458,11 @@ export default function BankSoalForm({
                     </div>
                 ) : (
                     <div className="min-w-0 space-y-2 text-sm font-medium text-slate-700 md:col-span-2">
-                        <label htmlFor="bank-form-kunci-jawaban" className="block">Kunci Jawaban</label>
+                        <label htmlFor="bank-form-kunci-jawaban" className="block">
+                            {bankForm.jenis_soal === 'esai' && bankForm.use_ai_grading === false
+                                ? 'Kunci / Rubrik Panduan Penilaian Guru (Opsional)'
+                                : 'Kunci Jawaban'}
+                        </label>
                         {bankForm.jenis_soal === 'pilihan_ganda_kompleks' ? (
                             <div className="flex flex-wrap gap-4 pt-2">
                                 {bankForm.opsi_jawaban.filter(Boolean).map((opsi, idx) => (
@@ -491,11 +495,17 @@ export default function BankSoalForm({
                                 <input
                                     id="bank-form-kunci-jawaban"
                                     ref={kunciEsaiRef}
-                                    required
+                                    required={!(bankForm.jenis_soal === 'esai' && bankForm.use_ai_grading === false)}
                                     value={bankForm.kunci_jawaban}
                                     onChange={(event) => setBankForm((current) => ({ ...current, kunci_jawaban: event.target.value }))}
                                     className="w-full min-w-0 rounded-2xl border border-slate-300 bg-white px-4 py-3 outline-none transition focus:border-slate-900"
-                                    placeholder={bankForm.jenis_soal === 'esai' ? 'Panduan jawaban esai' : 'Harus sama dengan salah satu opsi'}
+                                    placeholder={
+                                        bankForm.jenis_soal === 'esai'
+                                            ? (bankForm.use_ai_grading === false
+                                                ? 'Opsional: tulis rubrik/poin penilaian sebagai panduan koreksi manual guru'
+                                                : 'Panduan jawaban esai')
+                                            : 'Harus sama dengan salah satu opsi'
+                                    }
                                 />
                                 {bankForm.jenis_soal === 'esai' && (
                                     <MathFieldHelper
@@ -512,7 +522,18 @@ export default function BankSoalForm({
                 )}
 
                 {bankForm.jenis_soal === 'esai' && (
+                    <EssayAiGradingToggle
+                        enabled={bankForm.use_ai_grading !== false}
+                        onChange={(nextVal) => setBankForm((current) => ({ ...current, use_ai_grading: nextVal }))}
+                    />
+                )}
+
+                {bankForm.jenis_soal === 'esai' && bankForm.use_ai_grading !== false && (
                     <>
+                        <EssayLemmatizationCheckbox
+                            enabled={bankForm.use_lemmatization !== false}
+                            onChange={(nextVal) => setBankForm((current) => ({ ...current, use_lemmatization: nextVal }))}
+                        />
                         <label className="min-w-0 space-y-2 text-sm font-medium text-slate-700 md:col-span-2">
                             <span>Kata Kunci Penilaian AI (Satu per baris)</span>
                             <p className="text-xs font-normal text-slate-500">Gunakan <code>;</code> untuk memisahkan sinonim. Gunakan <code>**</code> untuk wajib persis. <br/>Contoh: <code>**Soekarno;Bung Karno</code></p>

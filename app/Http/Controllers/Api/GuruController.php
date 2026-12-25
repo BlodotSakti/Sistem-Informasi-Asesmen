@@ -156,7 +156,9 @@ class GuruController extends Controller
             'id_mapel' => ['required', 'integer', 'exists:mata_pelajaran,id_mapel'],
             'isi_soal' => ['required', 'string'],
             'jenis_soal' => ['required', 'in:pilihan_ganda,esai,pilihan_ganda_kompleks,benar_salah,menjodohkan'],
-            'kunci_jawaban' => ['required'],
+            'kunci_jawaban' => ['nullable'],
+            'use_ai_grading' => ['nullable'],
+            'use_lemmatization' => ['nullable'],
             'topik_materi' => ['required', 'string', 'max:255'],
             'paket_soal' => ['nullable', 'string', 'max:100'],
             'level_kognitif' => ['required', 'in:C1,C2,C3,C4,C5,C6'],
@@ -225,6 +227,11 @@ class GuruController extends Controller
                 foreach ($parsed['errors'] as $err) {
                     $validator->errors()->add('opsi_jawaban', $err);
                 }
+            } elseif ($jenisSoal === 'esai') {
+                $useAiGrading = BankSoal::parseUseAiGrading($request->input('use_ai_grading', true));
+                if ($useAiGrading && trim((string) $request->input('kunci_jawaban', '')) === '') {
+                    $validator->errors()->add('kunci_jawaban', 'Kunci jawaban wajib diisi ketika penilaian AI aktif.');
+                }
             }
         });
 
@@ -244,7 +251,9 @@ class GuruController extends Controller
 
         if ($data['jenis_soal'] === 'esai') {
             $cleanOptions = [];
-            $data['kunci_jawaban'] = trim((string) $data['kunci_jawaban']);
+            $data['use_ai_grading'] = BankSoal::parseUseAiGrading($request->input('use_ai_grading', true));
+            $data['use_lemmatization'] = BankSoal::parseUseLemmatization($request->input('use_lemmatization', true));
+            $data['kunci_jawaban'] = trim((string) ($data['kunci_jawaban'] ?? ''));
             $data['keywords'] = array_values(array_filter(array_map('trim', $data['keywords'] ?? [])));
             $data['rule_weight'] = $data['rule_weight'] ?? 0.50;
             $data['lsa_weight'] = $data['lsa_weight'] ?? 0.50;
@@ -253,6 +262,8 @@ class GuruController extends Controller
             $data['tgate'] = $data['tgate'] ?? 0.00;
             $data['required_keywords_count'] = !empty($data['required_keywords_count']) ? (int) $data['required_keywords_count'] : null;
         } elseif ($data['jenis_soal'] === 'pilihan_ganda_kompleks') {
+            $data['use_ai_grading'] = true;
+            $data['use_lemmatization'] = true;
             $cleanOptions = collect((array) ($data['opsi_jawaban'] ?? []))
                 ->map(fn($item) => trim((string) $item))
                 ->filter()
@@ -260,13 +271,19 @@ class GuruController extends Controller
                 ->all();
             $data['kunci_jawaban'] = json_encode(array_values(array_filter(array_map('trim', (array) $data['kunci_jawaban']))));
         } elseif ($data['jenis_soal'] === 'benar_salah') {
+            $data['use_ai_grading'] = true;
+            $data['use_lemmatization'] = true;
             $cleanOptions = ['Benar', 'Salah'];
             $data['kunci_jawaban'] = BankSoal::normalizeBenarSalahValue($data['kunci_jawaban']);
         } elseif ($data['jenis_soal'] === 'menjodohkan') {
+            $data['use_ai_grading'] = true;
+            $data['use_lemmatization'] = true;
             $parsed = BankSoal::normalizeMenjodohkanPayload($data['opsi_jawaban'] ?? [], $data['kunci_jawaban'] ?? []);
             $cleanOptions = $parsed['opsi'];
             $data['kunci_jawaban'] = json_encode($parsed['kunci'], JSON_UNESCAPED_UNICODE);
         } else {
+            $data['use_ai_grading'] = true;
+            $data['use_lemmatization'] = true;
             $cleanOptions = collect((array) ($data['opsi_jawaban'] ?? []))
                 ->map(fn($item) => trim((string) $item))
                 ->filter()
@@ -296,7 +313,9 @@ class GuruController extends Controller
             'id_mapel' => ['required', 'integer', 'exists:mata_pelajaran,id_mapel'],
             'isi_soal' => ['required', 'string'],
             'jenis_soal' => ['required', 'in:pilihan_ganda,esai,pilihan_ganda_kompleks,benar_salah,menjodohkan'],
-            'kunci_jawaban' => ['required'],
+            'kunci_jawaban' => ['nullable'],
+            'use_ai_grading' => ['nullable'],
+            'use_lemmatization' => ['nullable'],
             'topik_materi' => ['required', 'string', 'max:255'],
             'paket_soal' => ['nullable', 'string', 'max:100'],
             'level_kognitif' => ['required', 'in:C1,C2,C3,C4,C5,C6'],
@@ -363,6 +382,11 @@ class GuruController extends Controller
                 $parsed = BankSoal::normalizeMenjodohkanPayload($request->input('opsi_jawaban'), $request->input('kunci_jawaban'));
                 foreach ($parsed['errors'] as $err) {
                     $validator->errors()->add('opsi_jawaban', $err);
+                }
+            } elseif ($jenisSoal === 'esai') {
+                $useAiGrading = BankSoal::parseUseAiGrading($request->input('use_ai_grading', true));
+                if ($useAiGrading && trim((string) $request->input('kunci_jawaban', '')) === '') {
+                    $validator->errors()->add('kunci_jawaban', 'Kunci jawaban wajib diisi ketika penilaian AI aktif.');
                 }
             }
         });
@@ -405,7 +429,11 @@ class GuruController extends Controller
 
         if ($data['jenis_soal'] === 'esai') {
             $cleanOptions = [];
-            $data['kunci_jawaban'] = trim((string) $data['kunci_jawaban']);
+            $data['use_ai_grading'] = BankSoal::parseUseAiGrading($request->input('use_ai_grading', true));
+            $data['use_lemmatization'] = $request->has('use_lemmatization')
+                ? BankSoal::parseUseLemmatization($request->input('use_lemmatization'))
+                : (bool) ($bankSoal->use_lemmatization ?? true);
+            $data['kunci_jawaban'] = trim((string) ($data['kunci_jawaban'] ?? ''));
             $data['keywords'] = array_values(array_filter(array_map('trim', $data['keywords'] ?? [])));
             $data['rule_weight'] = $data['rule_weight'] ?? 0.50;
             $data['lsa_weight'] = $data['lsa_weight'] ?? 0.50;
@@ -414,6 +442,8 @@ class GuruController extends Controller
             $data['tgate'] = $data['tgate'] ?? 0.00;
             $data['required_keywords_count'] = !empty($data['required_keywords_count']) ? (int) $data['required_keywords_count'] : null;
         } elseif ($data['jenis_soal'] === 'pilihan_ganda_kompleks') {
+            $data['use_ai_grading'] = true;
+            $data['use_lemmatization'] = true;
             $cleanOptions = collect((array) ($data['opsi_jawaban'] ?? []))
                 ->map(fn($item) => trim((string) $item))
                 ->filter()
@@ -421,13 +451,19 @@ class GuruController extends Controller
                 ->all();
             $data['kunci_jawaban'] = json_encode(array_values(array_filter(array_map('trim', (array) $data['kunci_jawaban']))));
         } elseif ($data['jenis_soal'] === 'benar_salah') {
+            $data['use_ai_grading'] = true;
+            $data['use_lemmatization'] = true;
             $cleanOptions = ['Benar', 'Salah'];
             $data['kunci_jawaban'] = BankSoal::normalizeBenarSalahValue($data['kunci_jawaban']);
         } elseif ($data['jenis_soal'] === 'menjodohkan') {
+            $data['use_ai_grading'] = true;
+            $data['use_lemmatization'] = true;
             $parsed = BankSoal::normalizeMenjodohkanPayload($data['opsi_jawaban'] ?? [], $data['kunci_jawaban'] ?? []);
             $cleanOptions = $parsed['opsi'];
             $data['kunci_jawaban'] = json_encode($parsed['kunci'], JSON_UNESCAPED_UNICODE);
         } else {
+            $data['use_ai_grading'] = true;
+            $data['use_lemmatization'] = true;
             $cleanOptions = collect((array) ($data['opsi_jawaban'] ?? []))
                 ->map(fn($item) => trim((string) $item))
                 ->filter()
@@ -504,7 +540,9 @@ class GuruController extends Controller
             'soal' => ['required', 'array'],
             'soal.*.isi_soal' => ['required', 'string'],
             'soal.*.jenis_soal' => ['required', 'in:pilihan_ganda,esai,pilihan_ganda_kompleks,benar_salah,menjodohkan'],
-            'soal.*.kunci_jawaban' => ['required'],
+            'soal.*.kunci_jawaban' => ['nullable'],
+            'soal.*.use_ai_grading' => ['nullable'],
+            'soal.*.use_lemmatization' => ['nullable'],
             'soal.*.topik_materi' => ['required', 'string', 'max:255'],
             'soal.*.paket_soal' => ['nullable', 'string', 'max:100'],
             'soal.*.level_kognitif' => ['required', 'in:C1,C2,C3,C4,C5,C6'],
@@ -552,7 +590,15 @@ class GuruController extends Controller
 
             if ($soal['jenis_soal'] === 'esai') {
                 $soal['opsi_jawaban'] = [];
+                $soal['use_ai_grading'] = BankSoal::parseUseAiGrading($soal['use_ai_grading'] ?? true);
+                $soal['use_lemmatization'] = BankSoal::parseUseLemmatization($soal['use_lemmatization'] ?? true);
+                $soal['kunci_jawaban'] = trim((string) ($soal['kunci_jawaban'] ?? ''));
+                if ($soal['use_ai_grading'] && $soal['kunci_jawaban'] === '') {
+                    $errors[] = "Baris " . ($index + 2) . ": Kunci jawaban wajib diisi untuk soal Esai dengan penilaian AI aktif.";
+                }
             } elseif ($soal['jenis_soal'] === 'benar_salah') {
+                $soal['use_ai_grading'] = true;
+                $soal['use_lemmatization'] = true;
                 $normalizedBs = BankSoal::normalizeBenarSalahValue($soal['kunci_jawaban']);
                 if ($normalizedBs === null) {
                     $errors[] = "Baris " . ($index + 2) . ": Kunci soal Benar/Salah harus 'Benar' atau 'Salah'.";
@@ -561,6 +607,8 @@ class GuruController extends Controller
                     $soal['kunci_jawaban'] = $normalizedBs;
                 }
             } elseif ($soal['jenis_soal'] === 'menjodohkan') {
+                $soal['use_ai_grading'] = true;
+                $soal['use_lemmatization'] = true;
                 $parsed = BankSoal::normalizeMenjodohkanPayload($soal['opsi_jawaban'] ?? [], $soal['kunci_jawaban'] ?? []);
                 if (!empty($parsed['errors'])) {
                     foreach ($parsed['errors'] as $err) {
@@ -574,6 +622,8 @@ class GuruController extends Controller
                     $errors = array_merge($errors, $validatedImg['errors']);
                 }
             } else {
+                $soal['use_ai_grading'] = true;
+                $soal['use_lemmatization'] = true;
                 $opsiJawaban = collect((array) ($soal['opsi_jawaban'] ?? []))->map(fn($val) => trim((string) $val));
 
                 if ($soal['jenis_soal'] === 'pilihan_ganda_kompleks') {
@@ -704,6 +754,8 @@ class GuruController extends Controller
                 'opsi_jawaban' => $bs->opsi_jawaban,
                 'gambar_opsi' => $bs->gambar_opsi,
                 'kunci_jawaban' => $bs->kunci_jawaban,
+                'use_ai_grading' => $bs->jenis_soal === 'esai' ? !$bs->isManualEssayGrading() : true,
+                'use_lemmatization' => (bool) ($bs->use_lemmatization ?? true),
                 'keywords' => $bs->keywords,
                 'level_kognitif' => $bs->level_kognitif,
                 'paket_soal' => $bs->paket_soal,
@@ -807,15 +859,19 @@ class GuruController extends Controller
                 }
             }
 
+            $menungguKoreksiCount = $highestPercobaan && is_array($highestPercobaan->data_jawaban)
+                ? collect($highestPercobaan->data_jawaban)->filter(fn ($dj) => !empty($dj['menunggu_koreksi_manual']))->count()
+                : 0;
+
             $analisisRecord = $sudahMengerjakan ? $allAnalisis->get($siswa->id_siswa) : null;
             $perluValidasi = $sudahMengerjakan
-                ? $this->isAnalisisDiagnostikPerluValidasi(
+                ? ($menungguKoreksiCount > 0 || $this->isAnalisisDiagnostikPerluValidasi(
                     $id_sesi,
                     $siswa->id_siswa,
                     (float) $jawabanSiswa->sum('skor_diperoleh'),
                     $jawabanSiswa->max('updated_at'),
                     $analisisRecord
-                )
+                ))
                 : false;
 
             $aksesSusulanModel = $allAksesSusulan->get($siswa->id_siswa);
@@ -862,6 +918,7 @@ class GuruController extends Controller
                 'status' => $sudahMengerjakan ? 'sudah' : 'belum',
                 'is_locked' => in_array($siswa->id_siswa, $lockedStudentIds),
                 'perlu_validasi' => $perluValidasi,
+                'menunggu_koreksi_count' => $menungguKoreksiCount,
                 'akses_susulan' => $aksesSusulanPayload,
                 'total_skor' => round($totalSkor, 2),
                 'total_bobot_siswa' => round($totalBobotSiswa, 2),
@@ -1130,9 +1187,12 @@ class GuruController extends Controller
                     if (isset($item['id_detail']) && (int) $item['id_detail'] === $id_detail) {
                         $oldItemSkor = round((float) ($item['skor_diperoleh'] ?? 0), 2);
                         $oldItemCorrect = (bool) ($item['is_correct'] ?? false);
-                        $itemChanged = ($oldItemSkor !== $newSkor) || ($oldItemCorrect !== $isCorrect);
+                        $wasPendingManual = !empty($item['menunggu_koreksi_manual']);
+                        $itemChanged = ($oldItemSkor !== $newSkor) || ($oldItemCorrect !== $isCorrect) || $wasPendingManual;
                         $item['skor_diperoleh'] = $newSkor;
                         $item['is_correct'] = $isCorrect;
+                        $item['menunggu_koreksi_manual'] = false;
+                        $item['sudah_dikoreksi_manual'] = true;
                         $updatedInDataJawaban = true;
                         break;
                     }
@@ -1147,13 +1207,16 @@ class GuruController extends Controller
                     $attemptJumlahBenar = collect($dataJawaban)
                         ->filter(fn ($dj) => !empty($dj['is_correct']))
                         ->count();
+                    $attemptMenungguManual = collect($dataJawaban)
+                        ->filter(fn ($dj) => !empty($dj['menunggu_koreksi_manual']))
+                        ->count();
                     $attemptJumlahSoal = $targetPercobaan->jumlah_soal ?: count($dataJawaban);
 
                     $targetPercobaan->update([
                         'data_jawaban' => $dataJawaban,
                         'total_skor' => $attemptTotalSkor,
                         'jumlah_benar' => $attemptJumlahBenar,
-                        'jumlah_salah' => max(0, $attemptJumlahSoal - $attemptJumlahBenar),
+                        'jumlah_salah' => max(0, $attemptJumlahSoal - $attemptJumlahBenar - $attemptMenungguManual),
                     ]);
                 } else {
                     $jawaban = JawabanSiswa::where('id_siswa', $id_siswa)
@@ -1278,6 +1341,7 @@ class GuruController extends Controller
             'message' => 'Skor berhasil diperbarui',
             'skor_diperoleh' => $newSkor,
             'is_correct' => $isCorrect,
+            'menunggu_koreksi_manual' => false,
             'total_skor_baru' => $result['total_skor'],
             'jumlah_benar_baru' => $result['jumlah_benar'],
             'percobaan_tertinggi' => $highestPercobaan?->percobaan_ke ?? 1,
@@ -1364,7 +1428,19 @@ class GuruController extends Controller
             && !empty(trim((string) $existing->narasi_kelemahan))
             && trim((string) $existing->narasi_kelemahan) !== $placeholderText;
 
+        $percobaanSiswa = PercobaanCbt::where('id_siswa', $id_siswa)
+            ->where('id_sesi', $id_sesi)
+            ->get()
+            ->sortBy('percobaan_ke')
+            ->values();
+        $activePercobaan = $percobaanSiswa->isNotEmpty()
+            ? PercobaanCbt::selectEffectiveAttempt($percobaanSiswa, $sesi->normalizedMetodePenilaian())
+            : null;
+        $hasPendingManual = $activePercobaan && is_array($activePercobaan->data_jawaban)
+            && collect($activePercobaan->data_jawaban)->contains(fn ($dj) => !empty($dj['menunggu_koreksi_manual']));
+
         $perluValidasi = !$existing
+            || $hasPendingManual
             || $this->isAnalisisDiagnostikPerluValidasi(
                 $id_sesi,
                 $id_siswa,
@@ -1379,6 +1455,24 @@ class GuruController extends Controller
                 'status' => 'unchanged',
                 'perlu_validasi' => false,
                 'message' => 'Nilai tidak mengalami perubahan. Analisis Diagnostik sebelumnya masih relevan sehingga tidak diperbarui ulang untuk menghemat kuota AI.',
+            ]);
+        }
+
+        // Bila ada esai manual yang divalidasi langsung oleh guru (termasuk yang bernilai 0), tandai sudah tervalidasi
+        if ($hasPendingManual && $activePercobaan) {
+            $cleanedData = collect($activePercobaan->data_jawaban)->map(function ($dj) {
+                if (!empty($dj['menunggu_koreksi_manual'])) {
+                    $dj['menunggu_koreksi_manual'] = false;
+                    $dj['sudah_dikoreksi_manual'] = true;
+                }
+                return $dj;
+            })->values()->all();
+            $jumlahBenarAct = collect($cleanedData)->filter(fn ($dj) => !empty($dj['is_correct']))->count();
+            $jumlahSoalAct = $activePercobaan->jumlah_soal ?: count($cleanedData);
+            $activePercobaan->update([
+                'data_jawaban' => $cleanedData,
+                'jumlah_benar' => $jumlahBenarAct,
+                'jumlah_salah' => max(0, $jumlahSoalAct - $jumlahBenarAct),
             ]);
         }
 
@@ -1965,6 +2059,13 @@ class GuruController extends Controller
             $idKelas = $request->integer('id_kelas');
             $query->whereHas('sesiAsesmen', function ($q) use ($idKelas) {
                 $q->where('id_kelas', $idKelas);
+            });
+        }
+
+        if ($request->filled('id_mapel') && $request->input('id_mapel') !== 'all') {
+            $idMapel = $request->integer('id_mapel');
+            $query->whereHas('sesiAsesmen', function ($q) use ($idMapel) {
+                $q->where('id_mapel', $idMapel);
             });
         }
 

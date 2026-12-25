@@ -2468,6 +2468,386 @@ class GuruWorkspaceTest extends TestCase
         $this->assertSame($rawMathAnswer, $reviewMath['jawaban_siswa']);
     }
 
+    public function test_essay_ai_grading_toggle_skips_api_for_manual_essay_and_supports_admin_guru_and_bulk_import(): void
+    {
+        \Illuminate\Support\Facades\Queue::fake();
+
+        config([
+            'services.essay_grader.url' => 'https://grader.test',
+            'services.essay_grader.token' => 'test-token',
+            'services.essay_grader.timeout' => 10,
+        ]);
+
+        $capturedPayload = null;
+        \Illuminate\Support\Facades\Http::fake([
+            'https://grader.test/grade-batch' => function ($request) use (&$capturedPayload) {
+                $capturedPayload = $request->data();
+                $results = collect($capturedPayload['items'] ?? [])->map(fn ($item) => [
+                    'id' => $item['id'],
+                    'final_score' => 80,
+                ])->all();
+                return \Illuminate\Support\Facades\Http::response(['results' => $results], 200);
+            },
+        ]);
+
+        $admin = $this->makeUser('admin', 'admin_manual_essay', 'Admin Sekolah');
+        $guru = $this->makeUser('guru', 'guru_manual_essay', 'Guru Bahasa', ['nip' => '198801012026019901']);
+        $siswa = $this->makeUser('siswa', 'siswa_manual_essay', 'Siswa Opini', ['nisn' => '1000009901']);
+
+        $mapel = MataPelajaran::create(['nama_mapel' => 'Bahasa Indonesia', 'tingkat' => 'XI']);
+        $kelas = Kelas::create([
+            'id_guru_wali' => $guru->guru->id_guru,
+            'nama_kelas' => 'XI IPS 1',
+            'tahun_ajaran' => '2026/2027',
+        ]);
+        PenugasanPembelajaran::create([
+            'id_guru' => $guru->guru->id_guru,
+            'id_kelas' => $kelas->id_kelas,
+            'id_mapel' => $mapel->id_mapel,
+            'tahun_ajaran' => '2026/2027',
+            'is_aktif' => true,
+        ]);
+        KelasSiswa::create([
+            'id_kelas' => $kelas->id_kelas,
+            'id_siswa' => $siswa->siswa->id_siswa,
+            'tahun_ajaran' => '2026/2027',
+            'tanggal_masuk' => now()->toDateString(),
+            'is_aktif' => true,
+        ]);
+
+        $adminToken = $this->loginToken('admin_manual_essay');
+        $guruToken = $this->loginToken('guru_manual_essay');
+        $siswaToken = $this->loginToken('siswa_manual_essay');
+
+        // 1. Admin membuat soal esai manual (use_ai_grading = false) dengan kunci jawaban kosong -> berhasil 201
+        app('auth')->forgetGuards();
+        $adminManualRes = $this->withToken($adminToken)->postJson('/api/admin/bank-soal', [
+            'id_mapel' => $mapel->id_mapel,
+            'isi_soal' => 'Tuliskan pendapat Anda tentang literasi digital!',
+            'jenis_soal' => 'esai',
+            'kunci_jawaban' => '',
+            'use_ai_grading' => false,
+            'topik_materi' => 'Argumentasi',
+            'level_kognitif' => 'C5',
+        ])->assertCreated();
+        $this->assertFalse($adminManualRes->json('use_ai_grading'));
+        $this->assertSame('', $adminManualRes->json('kunci_jawaban'));
+
+        // 2. Admin membuat soal esai AI aktif (use_ai_grading = true) dengan kunci kosong -> ditolak 422
+        app('auth')->forgetGuards();
+        $this->withToken($adminToken)->postJson('/api/admin/bank-soal', [
+            'id_mapel' => $mapel->id_mapel,
+            'isi_soal' => 'Jelaskan pengertian kalimat efektif!',
+            'jenis_soal' => 'esai',
+            'kunci_jawaban' => '',
+            'use_ai_grading' => true,
+            'topik_materi' => 'Tata Bahasa',
+            'level_kognitif' => 'C2',
+        ])->assertStatus(422)->assertJsonValidationErrors(['kunci_jawaban']);
+
+        // 3. Guru bulk import Excel: 1 esai manual (kunci kosong) + 1 esai AI aktif -> berhasil 201
+        app('auth')->forgetGuards();
+        $bulkRes = $this->withToken($guruToken)->postJson('/api/guru/bank-soal/bulk', [
+            'id_mapel' => $mapel->id_mapel,
+            'soal' => [
+                [
+                    'isi_soal' => 'Bagaimana opini Anda tentang dampak AI di sekolah?',
+                    'jenis_soal' => 'esai',
+                    'kunci_jawaban' => '',
+                    'use_ai_grading' => false,
+                    'topik_materi' => 'Opini',
+                    'level_kognitif' => 'C5',
+                ],
+                [
+                    'isi_soal' => 'Apa definisi teks eksposisi?',
+                    'jenis_soal' => 'esai',
+                    'kunci_jawaban' => 'Teks yang memaparkan informasi dan pengetahuan secara singkat dan padat.',
+                    'use_ai_grading' => true,
+                    'topik_materi' => 'Teks Eksposisi',
+                    'level_kognitif' => 'C2',
+                ],
+            ],
+        ])->assertCreated();
+        $bulkData = $bulkRes->json('data');
+        $this->assertFalse($bulkData[0]['use_ai_grading']);
+        $this->assertTrue($bulkData[1]['use_ai_grading']);
+
+        $soalPg = \App\Models\BankSoal::create([
+            'created_by' => $guru->id_pengguna,
+            'id_mapel' => $mapel->id_mapel,
+            'isi_soal' => 'Ibu kota Indonesia adalah?',
+            'jenis_soal' => 'pilihan_ganda',
+            'opsi_jawaban' => ['Jakarta', 'Bandung'],
+            'kunci_jawaban' => 'Jakarta',
+            'topik_materi' => 'Umum',
+            'level_kognitif' => 'C1',
+        ]);
+
+        $sesi = \App\Models\SesiAsesmen::create([
+            'id_kelas' => $kelas->id_kelas,
+            'id_mapel' => $mapel->id_mapel,
+            'jenis_asesmen' => 'ujian',
+            'tipe_soal' => 'UH Campuran Esai Manual',
+            'durasi_menit' => 60,
+            'waktu_mulai' => now()->subMinutes(10),
+            'waktu_selesai' => now()->addHour(),
+        ]);
+
+        $detPg = \App\Models\DetailSesiSoal::create([
+            'id_sesi' => $sesi->id_sesi,
+            'id_soal' => $soalPg->id_soal,
+            'bobot_nilai' => 20,
+            'urutan_soal' => 1,
+        ]);
+        $detAi = \App\Models\DetailSesiSoal::create([
+            'id_sesi' => $sesi->id_sesi,
+            'id_soal' => $bulkData[1]['id_soal'],
+            'bobot_nilai' => 40,
+            'urutan_soal' => 2,
+        ]);
+        $detManual = \App\Models\DetailSesiSoal::create([
+            'id_sesi' => $sesi->id_sesi,
+            'id_soal' => $bulkData[0]['id_soal'],
+            'bobot_nilai' => 40,
+            'urutan_soal' => 3,
+        ]);
+
+        // 4. Siswa submit: hanya esai AI yang dikirim ke Essay Grader API; esai manual ditandai menunggu_koreksi_manual
+        app('auth')->forgetGuards();
+        $submitRes = $this->withToken($siswaToken)->postJson("/api/siswa/cbt/{$sesi->id_sesi}/submit", [
+            'jawaban' => [
+                ['id_detail' => $detPg->id_detail, 'teks_jawaban' => 'Jakarta'],
+                ['id_detail' => $detAi->id_detail, 'teks_jawaban' => 'Teks eksposisi memaparkan informasi secara padat.'],
+                ['id_detail' => $detManual->id_detail, 'teks_jawaban' => 'Menurut saya AI membantu belajar jika digunakan secara bijak.'],
+            ],
+        ])->assertOk();
+
+        // Hanya 1 item (esai AI) yang dikirim ke Essay Grader API, bukan esai manual!
+        $this->assertNotNull($capturedPayload);
+        $this->assertCount(1, $capturedPayload['items']);
+        $this->assertSame($detAi->id_detail, $capturedPayload['items'][0]['id']);
+
+        // PG (20) + Esai AI (80% * 40 = 32) + Esai Manual (0 sementara) = 52
+        $submitRes->assertJsonPath('total_skor', 52);
+        $submitRes->assertJsonPath('ada_koreksi_manual', true);
+        $submitRes->assertJsonPath('jumlah_menunggu_koreksi', 1);
+        $submitRes->assertJsonPath('jumlah_salah_percobaan_ini', 0);
+
+        $manualItemRes = collect($submitRes->json('detail_hasil'))->firstWhere('id_detail', $detManual->id_detail);
+        $this->assertTrue($manualItemRes['menunggu_koreksi_manual']);
+        $this->assertFalse($manualItemRes['use_ai_grading']);
+
+        // 5. Detail Sesi Guru langsung menandai siswa perlu_validasi=true dan menunggu_koreksi_count=1
+        app('auth')->forgetGuards();
+        $detailRes = $this->withToken($guruToken)->getJson("/api/guru/sesi-asesmen/{$sesi->id_sesi}/detail")->assertOk();
+        $soalManualDetail = collect($detailRes->json('soal'))->firstWhere('id_detail', $detManual->id_detail);
+        $this->assertFalse($soalManualDetail['use_ai_grading']);
+
+        $siswaRow = collect($detailRes->json('siswa'))->firstWhere('id_siswa', $siswa->siswa->id_siswa);
+        $this->assertTrue($siswaRow['perlu_validasi']);
+        $this->assertSame(1, $siswaRow['menunggu_koreksi_count']);
+
+        // 6. Guru menilai esai manual (skor 35/40) -> total skor jadi 87, menunggu_koreksi_manual jadi false
+        app('auth')->forgetGuards();
+        $scoreRes = $this->withToken($guruToken)->putJson(
+            "/api/guru/sesi-asesmen/{$sesi->id_sesi}/jawaban/{$detManual->id_detail}/siswa/{$siswa->siswa->id_siswa}/score",
+            ['skor' => 35, 'percobaan_ke' => 1]
+        )->assertOk();
+        $scoreRes->assertJsonPath('total_skor_baru', 87);
+        $scoreRes->assertJsonPath('menunggu_koreksi_manual', false);
+        $scoreRes->assertJsonPath('perlu_validasi', true);
+
+        // 7. Review Siswa kini tidak lagi menunggu koreksi manual dan menampilkan skor 35
+        app('auth')->forgetGuards();
+        $reviewAfter = $this->withToken($siswaToken)->getJson("/api/siswa/cbt/{$sesi->id_sesi}/review")->assertOk();
+        $reviewManualAfter = collect($reviewAfter->json('soal'))->firstWhere('id_detail', $detManual->id_detail);
+        $this->assertFalse($reviewManualAfter['menunggu_koreksi_manual']);
+        $this->assertEquals(35, $reviewManualAfter['skor_diperoleh']);
+
+        // 8. Guru klik Validasi Nilai -> status updated, perlu_validasi false, job Gemini AI didispatch
+        app('auth')->forgetGuards();
+        $this->withToken($guruToken)->postJson(
+            "/api/guru/sesi-asesmen/{$sesi->id_sesi}/validasi-nilai/{$siswa->siswa->id_siswa}"
+        )->assertOk()->assertJsonPath('status', 'updated')->assertJsonPath('perlu_validasi', false);
+    }
+
+    public function test_essay_lemmatization_toggle_crud_bulk_and_grader_api_payload(): void
+    {
+        \Illuminate\Support\Facades\Queue::fake();
+        config()->set('services.essay_grader.url', 'https://essay-grader.test');
+        config()->set('services.essay_grader.token', 'secret-grader-token');
+
+        $capturedBatchPayload = null;
+        $capturedSinglePayloads = [];
+        $simulateBatch404 = false;
+
+        \Illuminate\Support\Facades\Http::fake(function (\Illuminate\Http\Client\Request $request) use (&$capturedBatchPayload, &$capturedSinglePayloads, &$simulateBatch404) {
+            if (str_ends_with($request->url(), '/grade-batch')) {
+                if ($simulateBatch404) {
+                    return \Illuminate\Support\Facades\Http::response(['detail' => 'Not Found'], 404);
+                }
+                $capturedBatchPayload = $request->data();
+                $results = [];
+                foreach ($capturedBatchPayload['items'] ?? [] as $item) {
+                    $results[] = [
+                        'id' => $item['id'],
+                        'final_score' => 90.0,
+                    ];
+                }
+                return \Illuminate\Support\Facades\Http::response(['results' => $results], 200);
+            }
+            if (str_ends_with($request->url(), '/grade')) {
+                $capturedSinglePayloads[] = $request->data();
+                return \Illuminate\Support\Facades\Http::response(['final_score' => 85.0], 200);
+            }
+            return \Illuminate\Support\Facades\Http::response([], 200);
+        });
+
+        $admin = $this->makeUser('admin', 'admin_lemma', 'Admin Lematisasi');
+        $guru = $this->makeUser('guru', 'guru_lemma', 'Guru Bahasa Inggris', ['nip' => '198801012026099901']);
+        $siswa = $this->makeUser('siswa', 'siswa_lemma', 'Siswa Lematisasi', ['nisn' => '9900000101']);
+
+        $kelas = Kelas::create([
+            'nama_kelas' => 'XI Bahasa 1',
+            'tahun_ajaran' => '2026/2027',
+            'id_guru_wali' => $guru->guru->id_guru,
+        ]);
+        $mapel = MataPelajaran::create([
+            'nama_mapel' => 'Bahasa Inggris',
+            'tingkat' => 'XI',
+        ]);
+        PenugasanPembelajaran::create([
+            'id_kelas' => $kelas->id_kelas,
+            'id_mapel' => $mapel->id_mapel,
+            'id_guru' => $guru->guru->id_guru,
+            'tahun_ajaran' => '2026/2027',
+            'is_aktif' => true,
+        ]);
+        KelasSiswa::create([
+            'id_siswa' => $siswa->siswa->id_siswa,
+            'id_kelas' => $kelas->id_kelas,
+            'tahun_ajaran' => '2026/2027',
+            'tanggal_masuk' => now()->toDateString(),
+            'is_aktif' => true,
+        ]);
+
+        $adminToken = $this->loginToken('admin_lemma');
+        $guruToken = $this->loginToken('guru_lemma');
+        $siswaToken = $this->loginToken('siswa_lemma');
+
+        // 1. Admin membuat soal esai tenses dengan use_lemmatization = false lalu edit ke true
+        app('auth')->forgetGuards();
+        $adminCreate = $this->withToken($adminToken)->postJson('/api/admin/bank-soal', [
+            'id_mapel' => $mapel->id_mapel,
+            'isi_soal' => 'Change to past tense: She goes to school.',
+            'jenis_soal' => 'esai',
+            'kunci_jawaban' => 'She went to school.',
+            'use_ai_grading' => '1',
+            'use_lemmatization' => '0',
+            'topik_materi' => 'Simple Past Tense',
+            'level_kognitif' => 'C3',
+        ])->assertCreated();
+        $adminCreate->assertJsonPath('use_lemmatization', false);
+        $adminSoalId = $adminCreate->json('id_soal');
+
+        app('auth')->forgetGuards();
+        $this->withToken($adminToken)->patchJson("/api/admin/bank-soal/{$adminSoalId}", [
+            'id_mapel' => $mapel->id_mapel,
+            'isi_soal' => 'Change to past tense: She goes to school.',
+            'jenis_soal' => 'esai',
+            'kunci_jawaban' => 'She went to school.',
+            'use_ai_grading' => '1',
+            'use_lemmatization' => '1',
+            'topik_materi' => 'Simple Past Tense',
+            'level_kognitif' => 'C3',
+        ])->assertOk()->assertJsonPath('use_lemmatization', true);
+
+        // 2. Guru bulk import 2 soal esai: satu tanpa lematisasi ('Tidak'), satu default (true)
+        app('auth')->forgetGuards();
+        $bulkRes = $this->withToken($guruToken)->postJson('/api/guru/bank-soal/bulk', [
+            'id_mapel' => $mapel->id_mapel,
+            'soal' => [
+                [
+                    'isi_soal' => 'Tuliskan kalimat Simple Past Tense dari kata go!',
+                    'jenis_soal' => 'esai',
+                    'kunci_jawaban' => 'She went to school yesterday.',
+                    'use_ai_grading' => true,
+                    'use_lemmatization' => 'Tidak',
+                    'topik_materi' => 'Tenses',
+                    'level_kognitif' => 'C3',
+                ],
+                [
+                    'isi_soal' => 'Jelaskan fungsi teks deskriptif!',
+                    'jenis_soal' => 'esai',
+                    'kunci_jawaban' => 'Menggambarkan objek secara rinci.',
+                    'use_ai_grading' => true,
+                    'topik_materi' => 'Descriptive Text',
+                    'level_kognitif' => 'C2',
+                ],
+            ],
+        ])->assertCreated();
+        $bulkData = $bulkRes->json('data');
+        $this->assertFalse($bulkData[0]['use_lemmatization']);
+        $this->assertTrue($bulkData[1]['use_lemmatization']);
+
+        // 3. Siswa submit sesi CBT yang berisi kedua soal -> cek payload /grade-batch
+        $sesi = \App\Models\SesiAsesmen::create([
+            'id_kelas' => $kelas->id_kelas,
+            'id_mapel' => $mapel->id_mapel,
+            'jenis_asesmen' => 'ujian',
+            'tipe_soal' => 'UH Tenses & Deskriptif',
+            'durasi_menit' => 60,
+            'waktu_mulai' => now()->subMinutes(10),
+            'waktu_selesai' => now()->addHour(),
+            'boleh_ulang' => true,
+        ]);
+
+        $detNoLemma = \App\Models\DetailSesiSoal::create([
+            'id_sesi' => $sesi->id_sesi,
+            'id_soal' => $bulkData[0]['id_soal'],
+            'bobot_nilai' => 50,
+            'urutan_soal' => 1,
+        ]);
+        $detWithLemma = \App\Models\DetailSesiSoal::create([
+            'id_sesi' => $sesi->id_sesi,
+            'id_soal' => $bulkData[1]['id_soal'],
+            'bobot_nilai' => 50,
+            'urutan_soal' => 2,
+        ]);
+
+        app('auth')->forgetGuards();
+        $this->withToken($siswaToken)->postJson("/api/siswa/cbt/{$sesi->id_sesi}/submit", [
+            'jawaban' => [
+                ['id_detail' => $detNoLemma->id_detail, 'teks_jawaban' => 'She went to school yesterday.'],
+                ['id_detail' => $detWithLemma->id_detail, 'teks_jawaban' => 'Menggambarkan objek secara rinci.'],
+            ],
+        ])->assertOk();
+
+        $this->assertNotNull($capturedBatchPayload);
+        $this->assertCount(2, $capturedBatchPayload['items']);
+        $itemNoLemma = collect($capturedBatchPayload['items'])->firstWhere('id', $detNoLemma->id_detail);
+        $itemWithLemma = collect($capturedBatchPayload['items'])->firstWhere('id', $detWithLemma->id_detail);
+        $this->assertFalse($itemNoLemma['use_lemmatization']);
+        $this->assertSame('She went to school yesterday.', $itemNoLemma['student_answer']);
+        $this->assertTrue($itemWithLemma['use_lemmatization']);
+
+        // 4. Verifikasi fallback endpoint tunggal /grade juga meneruskan use_lemmatization
+        $simulateBatch404 = true;
+        app('auth')->forgetGuards();
+        $this->withToken($siswaToken)->postJson("/api/siswa/cbt/{$sesi->id_sesi}/submit", [
+            'jawaban' => [
+                ['id_detail' => $detNoLemma->id_detail, 'teks_jawaban' => 'She went to school yesterday.'],
+                ['id_detail' => $detWithLemma->id_detail, 'teks_jawaban' => 'Menggambarkan objek secara rinci.'],
+            ],
+        ])->assertOk();
+
+        $this->assertCount(2, $capturedSinglePayloads);
+        $singleNoLemma = collect($capturedSinglePayloads)->firstWhere('id', $detNoLemma->id_detail);
+        $singleWithLemma = collect($capturedSinglePayloads)->firstWhere('id', $detWithLemma->id_detail);
+        $this->assertFalse($singleNoLemma['use_lemmatization']);
+        $this->assertTrue($singleWithLemma['use_lemmatization']);
+    }
+
     protected function loginToken(string $username): string
     {
         return $this->postJson('/api/auth/login', [
